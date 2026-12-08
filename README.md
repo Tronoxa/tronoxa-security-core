@@ -103,7 +103,13 @@ These checks use synthetic fixtures only and do not connect to a funded wallet.
 
 Use `npm run pack:release` to build the distributable archive under `artifacts/`. The packaging script stages the reviewed production dependencies separately after the standard install. The packaged archive bundles TronWeb and its reviewed dependency tree, including ws 8.23.1 and axios 1.20.0. npm only applies overrides from the consuming project's root. The package check installs the archive in an empty project and checks the versions resolved by ethers and TronWeb. Bundled third-party code retains its upstream licenses. Rebuild the package when updating these dependencies.
 
-This patch changes dependency resolution. The public TRON signing snapshot remains scoped to the application revision in [PUBLISHED_SCOPE.md](PUBLISHED_SCOPE.md). Newer app features such as RPC failover and recovery of pending signed TRC-20 transfers are outside that snapshot.
+### TRON relay and local signing
+
+With the default mainnet endpoint, transient failures during transaction construction or signature-weight lookup can use the TRONOXA relay once. A rate-limited primary broadcast (HTTP 429) checks the signed transaction ID through the relay before forwarding the same unexpired signed data. A visible transaction is not sent again. Signing errors and rejected transactions do not trigger a new signature. Custom networks and custom API endpoints do not use this public relay.
+
+The relay can see transaction details, including public addresses, amounts and signatures. The signing key and recovery phrase stay with the local signer. The backend supplies any upstream provider credentials. Do not embed secrets in public environment variables or URLs.
+
+The optional final callback on `sendTrxPayment` and `sendTrc20Transfer` reports the route. If broadcast status is uncertain, reconcile the original transaction ID before initiating another payment. The app's persistent TRC-20 recovery storage is outside this package. See [the published scope](PUBLISHED_SCOPE.md).
 
 ## Supply-chain verification
 

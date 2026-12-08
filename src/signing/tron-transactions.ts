@@ -4,6 +4,7 @@
  * The included security-relevant blocks preserve their production logic.
  */
 import { TronWeb } from 'tronweb';
+import { buildTronWithFallback, canUseRelay, relayClient, type TronRpcRoute } from './tron-build-fallback';
 import { TRON_DERIVATION_PATH } from '../wallet/types';
 import {
   recoverableSignedTransaction,
@@ -17,7 +18,6 @@ import {
 const FULL_NODE = process.env.EXPO_PUBLIC_TRON_FULL_NODE || 'https://api.trongrid.io';
 
 const tronWeb = new TronWeb({ fullHost: FULL_NODE });
-const tronWebAny = tronWeb as any;
 
 export class MultisigSignaturesRequiredError extends Error {
   constructor(
@@ -33,6 +33,7 @@ export class MultisigSignaturesRequiredError extends Error {
 
 export async function assertSufficientMultisigTrxBalance(
   transaction: Record<string, any>,
+  client: TronWeb = tronWeb,
 ): Promise<void> {
   const contract = transaction?.raw_data?.contract?.[0];
   const value = contract?.parameter?.value ?? {};
@@ -44,7 +45,7 @@ export async function assertSufficientMultisigTrxBalance(
   if (!TronWeb.isAddress(ownerAddress)) throw new Error('multisig_balance_owner_invalid');
 
   const params = await withTimeout<any[]>(
-    tronWebAny.trx.getChainParameters(),
+    (client as any).trx.getChainParameters(),
     15_000,
     'multisig_fee_parameters',
   );
@@ -66,7 +67,7 @@ export async function assertSufficientMultisigTrxBalance(
   }
 
   const balanceSun = await withTimeout<number>(
-    tronWeb.trx.getBalance(ownerAddress),
+    client.trx.getBalance(ownerAddress),
     15_000,
     'multisig_trx_balance',
   );
@@ -129,9 +130,11 @@ export function privateKeyFromSecret(secret: string): string {
   }
 
   const normalized = mnemonic.toLowerCase().replace(/\s+/g, ' ');
-  const account = TronWeb.fromMnemonic(normalized, derivationPath);
-  if (!account.privateKey) throw new Error('private_key_derivation_failed');
-  return account.privateKey.replace(/^0x/, '');
+  try {
+    const account = TronWeb.fromMnemonic(normalized, derivationPath);
+    if (account.privateKey) return account.privateKey.replace(/^0x/, '');
+  } catch { /* Discard exceptions that might echo the phrase. */ }
+  throw new Error('private_key_derivation_failed');
 }
 
 export async function sendTrxPayment(
@@ -140,19 +143,21 @@ export async function sendTrxPayment(
   secret: string,
   onSigned?: SignedTransactionCallback,
   permissionId = 0,
+  onRpcRoute?: (route: TronRpcRoute) => void,
 ): Promise<string> {
   const privateKey = privateKeyFromSecret(secret);
   const sun = Math.round(Number(amountTrx) * 1_000_000);
   if (!TronWeb.isAddress(to) || !Number.isFinite(sun) || sun <= 0) throw new Error('invalid_payment');
   const owner = TronWeb.address.fromPrivateKey(privateKey);
   if (!owner) throw new Error('invalid_payment_owner');
-  const unsigned = await tronWebAny.transactionBuilder.sendTrx(
+  const { client, value: unsigned } = await buildTronWithFallback(tronWeb, FULL_NODE, (builder) => (builder as any).transactionBuilder.sendTrx(
     to,
     sun,
     owner,
     permissionId > 0 ? { permissionId } : {},
-  );
-  const signed = await signWithPermission(unsigned as any, privateKey, permissionId);
+  ));
+  onRpcRoute?.(client === tronWeb ? 'primary' : 'fallback');
+  const signed = await signWithPermission(unsigned as any, privateKey, permissionId, client);
   const txId = String((signed as any)?.txID ?? (unsigned as any)?.txID ?? '').toLowerCase();
   if (!/^[0-9a-f]{64}$/.test(txId)) throw new Error('transaction_sign_failed');
 
@@ -160,12 +165,42 @@ export async function sendTrxPayment(
   // If the node accepts the transaction but its response is lost, recovery can
   // reconcile this exact transaction instead of creating a second payment.
   if (permissionId === 0) await onSigned?.(txId, recoverableSignedTransaction(signed as any, txId));
-  if (permissionId > 0) await assertSufficientMultisigTrxBalance(signed as any);
-  const result = await tronWebAny.trx.sendRawTransaction(signed);
+  if (permissionId > 0) await assertSufficientMultisigTrxBalance(signed as any, client);
+  const result = await broadcastSignedWithFallback(client, signed, txId, onRpcRoute);
   if (!result?.result) throw new Error('trx_broadcast_failed');
-  const returnedTxId = String(result.txid ?? txId).toLowerCase();
+  const returnedTxId = String(('txid' in result ? result.txid : undefined) ?? txId).toLowerCase();
   if (returnedTxId !== txId) throw new Error('trx_broadcast_txid_mismatch');
   return txId;
+}
+
+async function broadcastSignedWithFallback(client: TronWeb, signed: Record<string, any>, txId: string, onRpcRoute?: (route: TronRpcRoute) => void) {
+  try {
+    return await client.trx.sendRawTransaction(signed as any);
+  } catch (error) {
+    const failure = error as { response?: { status?: number }; message?: string } | null;
+    const limited = failure?.response?.status === 429 || failure?.message === 'Request failed with status code 429';
+    if (!limited || client !== tronWeb || !canUseRelay(FULL_NODE)) throw new Error('tron_broadcast_status_unknown');
+
+    const relay = relayClient();
+    onRpcRoute?.('fallback');
+    const isVisible = async () => {
+      try {
+        const found = await relay.trx.getTransaction(txId);
+        return String(found?.txID ?? '').toLowerCase() === txId;
+      } catch { return false; }
+    };
+    if (await isVisible()) return { result: true, txid: txId };
+    if (!(Number(signed.raw_data?.expiration) > Date.now())) {
+      throw Object.assign(new Error('Signed transaction expired before relay broadcast'), { code: 'TRON_RELAY_EXPIRED' });
+    }
+    try {
+      const response = await relay.trx.sendRawTransaction(signed as any);
+      if (response?.result || !(await isVisible())) return response;
+    } catch {
+      if (!(await isVisible())) throw new Error('tron_broadcast_status_unknown');
+    }
+    return { result: true, txid: txId };
+  }
 }
 
 export async function sendTrc20Transfer(
@@ -176,6 +211,7 @@ export async function sendTrc20Transfer(
   decimals: number,
   symbol = 'TRC20',
   permissionId = 0,
+  onRpcRoute?: (route: TronRpcRoute) => void,
 ): Promise<string> {
   if (!TronWeb.isAddress(contractAddress)) throw new Error(`missing_${symbol.toLowerCase()}_contract`);
   if (!TronWeb.isAddress(to)) throw new Error(`invalid_${symbol.toLowerCase()}_recipient`);
@@ -186,31 +222,48 @@ export async function sendTrc20Transfer(
   const privateKey = privateKeyFromSecret(secret);
   const owner = TronWeb.address.fromPrivateKey(privateKey);
   if (!owner) throw new Error('invalid_payment_owner');
-  const built = await tronWeb.transactionBuilder.triggerSmartContract(
+  const { client, value: built } = await buildTronWithFallback(tronWeb, FULL_NODE, (builder) => builder.transactionBuilder.triggerSmartContract(
     contractAddress,
     'transfer(address,uint256)',
     { feeLimit: 50_000_000, ...(permissionId > 0 ? { permissionId } : {}) },
     [{ type: 'address', value: to }, { type: 'uint256', value: amount }],
     owner,
-  );
+  ));
   if (!built?.result?.result || !built.transaction) throw new Error(`${symbol.toLowerCase()}_build_failed`);
-  const signed = await signWithPermission(built.transaction as any, privateKey, permissionId);
-  if (permissionId > 0) await assertSufficientMultisigTrxBalance(signed as any);
-  const result = await tronWeb.trx.sendRawTransaction(signed as any);
+  onRpcRoute?.(client === tronWeb ? 'primary' : 'fallback');
+  const signed = await signWithPermission(built.transaction as any, privateKey, permissionId, client);
+  if (permissionId > 0) await assertSufficientMultisigTrxBalance(signed as any, client);
+  const txId = String(signed.txID ?? '').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(txId)) throw new Error('transaction_sign_failed');
+  const result = await broadcastSignedWithFallback(client, signed, txId, onRpcRoute);
   if (!result?.result) throw new Error(`${symbol.toLowerCase()}_broadcast_failed`);
-  return String(result.txid ?? (signed as any).txID);
+  if (String(('txid' in result ? result.txid : undefined) ?? txId).toLowerCase() !== txId) {
+    throw new Error('transaction_broadcast_txid_mismatch');
+  }
+  return txId;
 }
 
 async function signWithPermission(
   transaction: Record<string, any>,
   privateKey: string,
   permissionId: number,
+  client: TronWeb = tronWeb,
 ): Promise<Record<string, any>> {
-  const signed = permissionId > 0
-    ? await tronWebAny.trx.multiSign(transaction, privateKey, permissionId)
-    : await tronWebAny.trx.sign(transaction, privateKey);
+  // The relay handles RPC only. Never pass the secret to a relay instance.
+  let signed;
+  try {
+    signed = permissionId > 0
+      ? await tronWeb.trx.multiSign(transaction as any, privateKey, permissionId)
+      : await tronWeb.trx.sign(transaction as any, privateKey);
+  } catch {
+    throw new Error('transaction_sign_failed');
+  }
   if (typeof signed === 'string') throw new Error('transaction_sign_failed');
-  const weight = await tronWebAny.trx.getSignWeight(signed);
+  // Retry only the permission lookup. The signed transaction stays identical.
+  const readWeight = (node: TronWeb) => (node as any).trx.getSignWeight(signed);
+  const weight = client === tronWeb
+    ? (await buildTronWithFallback(client, FULL_NODE, readWeight)).value
+    : await readWeight(client);
   const currentWeight = Number(weight.current_weight ?? 0);
   const threshold = Number(weight.permission?.threshold ?? 0);
   if (threshold > 0 && currentWeight < threshold) {
