@@ -16,7 +16,7 @@ It is not the complete TRONOXA product. UI, branding, pricing, order orchestrati
 - Security & Transparency: [tronoxa.com/security](https://tronoxa.com/security)
 - Verified official accounts: [tronoxa.com/official-links](https://tronoxa.com/official-links)
 - Google Play: [TRONOXA](https://play.google.com/store/apps/details?id=com.tronoxa.app)
-- Current public release: [v1.0.1](https://github.com/Tronoxa/tronoxa-security-core/releases/tag/v1.0.1), including `SHA256SUMS` and GitHub Build Provenance
+- [Latest public release](https://github.com/Tronoxa/tronoxa-security-core/releases/latest), including `SHA256SUMS` and GitHub Build Provenance
 
 Only the website, store listing and accounts linked above should be treated as official TRONOXA identities.
 
@@ -93,9 +93,17 @@ npm ci
 npm run build
 npm test
 npm run verify:provenance
+npm run test:package
+npm run pack:release
 ```
 
 These checks use synthetic fixtures only and do not connect to a funded wallet.
+
+### Package 1.0.3
+
+Use `npm run pack:release` to build the distributable archive under `artifacts/`. The packaging script stages the reviewed production dependencies separately after the standard install. The packaged archive bundles TronWeb and its reviewed dependency tree, including ws 8.23.1 and axios 1.20.0. npm only applies overrides from the consuming project's root. The package check installs the archive in an empty project and checks the versions resolved by ethers and TronWeb. Bundled third-party code retains its upstream licenses. Rebuild the package when updating these dependencies.
+
+This patch changes dependency resolution. The public TRON signing snapshot remains scoped to the application revision in [PUBLISHED_SCOPE.md](PUBLISHED_SCOPE.md). Newer app features such as RPC failover and recovery of pending signed TRC-20 transfers are outside that snapshot.
 
 ## Supply-chain verification
 
