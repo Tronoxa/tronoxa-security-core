@@ -1,6 +1,6 @@
 {
   "name": "@tronoxa/security-core",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Open-source TRONOXA wallet key, vault, transaction validation and signing security core",
   "license": "MPL-2.0",
   "main": "dist/index.js",
@@ -30,7 +30,8 @@
     "test:signing": "node scripts/security-signing-smoke.cjs && node scripts/dependency-security-regression.cjs",
     "test:vault": "node scripts/wallet-vault-smoke.cjs",
     "verify:provenance": "node scripts/verify-provenance.mjs",
-    "prepack": "npm run build && npm test"
+    "prepack": "npm run build && npm test",
+    "test:package": "node scripts/verify-packed-dependencies.cjs"
   },
   "dependencies": {
     "bip39": "3.1.2",
@@ -47,5 +48,8 @@
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "bundleDependencies": [
+    "tronweb"
+  ]
 }
