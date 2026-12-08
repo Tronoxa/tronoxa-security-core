@@ -45,7 +45,8 @@ jobs:
           SOURCE_DATE_EPOCH: '0'
         run: |
           install -d artifacts
-          npm pack --pack-destination artifacts
+          npm run test:package
+          npm run pack:release
           git archive --format=tar --prefix=tronoxa-security-core/ HEAD \
             | gzip -n > artifacts/tronoxa-security-core-source.tar.gz
           tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \

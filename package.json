@@ -30,8 +30,9 @@
     "test:signing": "node scripts/security-signing-smoke.cjs && node scripts/dependency-security-regression.cjs",
     "test:vault": "node scripts/wallet-vault-smoke.cjs",
     "verify:provenance": "node scripts/verify-provenance.mjs",
-    "prepack": "npm run build && npm test",
-    "test:package": "node scripts/verify-packed-dependencies.cjs"
+    "prepack": "node -e \"throw Error('Use npm run pack:release to include reviewed dependencies')\"",
+    "test:package": "node scripts/verify-packed-dependencies.cjs",
+    "pack:release": "node scripts/pack-release.cjs"
   },
   "dependencies": {
     "bip39": "3.1.2",
@@ -48,8 +49,5 @@
   },
   "engines": {
     "node": ">=20"
-  },
-  "bundleDependencies": [
-    "tronweb"
-  ]
+  }
 }

@@ -6,7 +6,7 @@ const { createRequire } = require('node:module');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 
-const root = path.resolve(__dirname, '..');
+const pack = require('./pack-release.cjs');
 const manifest = require('../package.json');
 const lock = require('../package-lock.json').packages;
 const temp = mkdtempSync(path.join(tmpdir(), 'tronoxa-package-'));
@@ -17,7 +17,7 @@ function npm(cwd, args) {
 }
 
 try {
-  const name = npm(root, ['pack', '--silent', '--ignore-scripts', '--pack-destination', temp]).trim();
+  const name = pack(temp);
   assert.equal(name, 'tronoxa-security-core-' + manifest.version + '.tgz');
   writeFileSync(path.join(temp, 'package.json'), JSON.stringify({name:'consumer-check', private:true}));
   npm(temp, ['install', '--ignore-scripts', '--no-fund', '--no-audit', '--prefer-offline', './' + name]);
