@@ -8,3 +8,4 @@ export * from './permissions/contract-types';
 export * from './permissions/operations-codec';
 export * from './permissions/permission-types';
 export * from './permissions/permission-validator';
+export type { TronRpcRoute } from './signing/tron-build-fallback';

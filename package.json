@@ -27,7 +27,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "test": "npm run test:signing && npm run test:vault && npm run verify:provenance",
-    "test:signing": "node scripts/security-signing-smoke.cjs && node scripts/dependency-security-regression.cjs",
+    "test:signing": "node scripts/security-signing-smoke.cjs && node scripts/dependency-security-regression.cjs && node scripts/tron-build-fallback-smoke.cjs",
     "test:vault": "node scripts/wallet-vault-smoke.cjs",
     "verify:provenance": "node scripts/verify-provenance.mjs",
     "prepack": "node -e \"throw Error('Use npm run pack:release to include reviewed dependencies')\"",
