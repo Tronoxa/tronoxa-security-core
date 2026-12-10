@@ -29,6 +29,12 @@ TRON smart-contract execution consumes on-chain resources. TRC-20 transfers comm
 3. **Execution:** the user reviews and signs the TRC-20 transfer locally. The signed transaction is broadcast to TRON and consumes available delegated resources according to protocol rules.
 4. **Local security:** keys remain on the user's device throughout the flow. TRONOXA cannot reconstruct the wallet, approve the transfer or sign on the user's behalf.
 
+## TRON Energy and USDT BEP-20 payment guide
+
+Read the practical guide in [English](docs/tron-energy-bep20.md) or [العربية](docs/tron-energy-bep20.ar.md). It explains the separate BSC payment, TRON Energy delivery and locally signed USDT TRC-20 transfer, with a read-only quote example and fee boundaries.
+
+[Try the interactive TRONOXA walkthrough](https://tronoxa.com/learn/?utm_source=github&utm_medium=documentation&utm_campaign=energy_guide_20261210): its transactions are simulated, while Energy service prices come from real, expiring TRONOXA quotes.
+
 ## Security architecture
 
 ```mermaid
@@ -149,3 +155,4 @@ Do not disclose wallet-impacting issues publicly before a fix is available. Foll
 ## License
 
 TRON security and mobile-integration files are licensed under [MPL-2.0](LICENSE). The exact BSC core snapshot under `packages/bsc-core/` is licensed under its included [Apache-2.0 license](packages/bsc-core/LICENSE).
+
