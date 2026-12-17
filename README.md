@@ -115,7 +115,7 @@ With the default mainnet endpoint, transient failures during transaction constru
 
 The relay can see transaction details, including public addresses, amounts and signatures. The signing key and recovery phrase stay with the local signer. The backend supplies any upstream provider credentials. Do not embed secrets in public environment variables or URLs.
 
-The optional final callback on `sendTrxPayment` and `sendTrc20Transfer` reports the route. If broadcast status is uncertain, reconcile the original transaction ID before initiating another payment. The app's persistent TRC-20 recovery storage is outside this package. See [the published scope](PUBLISHED_SCOPE.md).
+The optional final callback on `sendTrxPayment` and `sendTrc20Transfer` reports the route. If broadcast status is uncertain, reconcile the original transaction ID before initiating another payment. The mobile snapshot includes the persistent TRC-20 outbox in AsyncStorage. The standalone example has no persistent outbox. See [recovery data and retention](PUBLISHED_SCOPE.md#tron-transfer-recovery).
 
 ## Supply-chain verification
 
@@ -145,7 +145,7 @@ The extracted public files are independently covered by [bsc-files.sha256](prove
 
 - Source publication and automated scanning improve verifiability; they do not prove the absence of vulnerabilities.
 - No independent paid audit is claimed. Automated reports are evidence, not an audit certificate.
-- Store builds must be matched to a release checksum/provenance statement before claiming binary equivalence.
+- Follow the [store build verification procedure](provenance/STORE_VERIFICATION.md) to relate a release archive, mobile build and active OTA update.
 - Current source fidelity and exclusions are recorded in [PUBLISHED_SCOPE.md](PUBLISHED_SCOPE.md).
 
 ## Reporting vulnerabilities
