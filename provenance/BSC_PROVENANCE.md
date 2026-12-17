@@ -1,6 +1,6 @@
 # BSC/BEP-20 Provenance
 
-This snapshot records the BSC code used by TRONOXA at application commit `d473f3c1bf41394648e6aa5fb7b0a877fe61f8ed`.
+This snapshot records the BSC code used by TRONOXA at application commit `ebd42354d3fdfa80df383065c396e072b5000a3f`.
 
 ## Vendored core
 
@@ -46,4 +46,4 @@ The hash list detects local drift in the public snapshot. A future application u
 
 ## BEP-20 broadcast and confirmation update
 
-The integration keeps the balance and fee preflight controls from application PR #202 and adds isolated broadcast routing, bounded retries, a durable signed-transaction outbox, network-visibility gating, and first-confirmation tracking. A locally derived hash remains internal until an RPC node can retrieve the transaction. This source snapshot corresponds to application commit `d473f3c1bf41394648e6aa5fb7b0a877fe61f8ed`; it is not a store binary or binary-equivalence claim.
+The integration keeps the balance and fee preflight controls from application PR #202 and adds isolated broadcast routing, bounded retries, a durable signed-transaction outbox, network-visibility gating, and first-confirmation tracking. A locally derived hash remains internal until an RPC node can retrieve the transaction. This source snapshot corresponds to application commit `ebd42354d3fdfa80df383065c396e072b5000a3f`; it is not a store binary or binary-equivalence claim.

@@ -11,7 +11,8 @@ export async function createTronoxaBscReadClient() {
     return core.createBscReadClient({
       chainId: 56,
       transports: [new TronoxaBscRelayTransport()],
-      timeoutMs: 8_000,
+      // Allow the primary relay, outage check and independent provider to share one deadline.
+      timeoutMs: 22_000,
       maxAttempts: 1,
     });
   }

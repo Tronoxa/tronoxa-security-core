@@ -1,3 +1,5 @@
+export const BSC_MAINNET_PUBLIC_RPC = 'https://bsc-dataseed.bnbchain.org';
+
 export const OFFICIAL_BSC_TESTNET_RPC_URLS = Object.freeze([
   'https://bsc-testnet-dataseed.bnbchain.org',
   'https://bsc-testnet.bnbchain.org',

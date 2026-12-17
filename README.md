@@ -29,6 +29,12 @@ TRON smart-contract execution consumes on-chain resources. TRC-20 transfers comm
 3. **Execution:** the user reviews and signs the TRC-20 transfer locally. The signed transaction is broadcast to TRON and consumes available delegated resources according to protocol rules.
 4. **Local security:** keys remain on the user's device throughout the flow. TRONOXA cannot reconstruct the wallet, approve the transfer or sign on the user's behalf.
 
+## Mobile security snapshot in 1.0.4
+
+The [mobile snapshot](integrations/mobile/) includes the Rust v3 vault, selected Android and iOS security bridges, migration checks, local transaction review, TRON routing and recovery of pending transfers. The [scope manifest](PUBLISHED_SCOPE.md) identifies the application revision. Compare files with the [mobile SHA-256 list](provenance/mobile-files.sha256). See [BSC integration](integrations/mobile-bsc/) for the corresponding native signer calls.
+
+The JavaScript exports under `src/` retain the standalone API for existing consumers. The deployed mobile vault uses native code. Run `npm test` for the standalone and mobile routing suites. To run the Rust tests separately, set `CARGO_TARGET_DIR` outside the snapshot and run `cargo test --locked --manifest-path integrations/mobile/native/wallet-vault/Cargo.toml`.
+
 ## Security architecture
 
 ```mermaid
@@ -49,8 +55,8 @@ flowchart TD
 - Recovery phrases follow BIP-39. TRON accounts use the SLIP-44 coin type 195 path `m/44'/195'/0'/0/index`.
 - BSC accounts use the Ethereum-compatible coin type 60 path `m/44'/60'/0'/0/index`.
 - Private keys and recovery phrases are derived and used on the device. They are never required by the TRONOXA backend, RPC provider or relay.
-- Wallet secrets are encrypted with AES-256-GCM using a random 256-bit key, a 96-bit IV and a 128-bit authentication tag. The ciphertext and encryption key are kept across separate storage boundaries; see `src/wallet/vault-codec.ts` and `src/wallet/storage.ts`.
-- JavaScript cannot guarantee physical memory erasure. The BSC signer therefore limits secret lifetime, scopes signing to a callback, overwrites mutable key byte arrays when possible and promptly drops references.
+- The native vault encrypts wallet material using AES-256-GCM. See the [vault implementation](integrations/mobile/native/wallet-vault/src/vault.rs) and platform device-key adapters.
+- The mobile signer uses native wallet handles for local authorization. The standalone JavaScript API has different memory and storage boundaries. JavaScript cannot guarantee physical erasure of sensitive data.
 
 ### Non-custodial and “zero-knowledge” boundary
 
@@ -70,7 +76,7 @@ TRONOXA is non-custodial: the service has no wallet-secret database and cannot r
 The shipped BSC implementation is public in two layers:
 
 - `packages/bsc-core/`: exact executable JavaScript and TypeScript declarations extracted from the vendored `@tronoxa/bsc-core@0.1.0` package used by the app.
-- `integrations/mobile-bsc/`: exact application integration source at the recorded production commit, including signer authorization, RPC/relay allowlists, fee and balance guards, quote expiry, nonce coordination, signed-field verification, broadcast-hash comparison and pending-transaction recovery.
+- `integrations/mobile-bsc/`: exact application integration source at the recorded application commit, including signer authorization, RPC/relay allowlists, fee and balance guards, quote expiry, nonce coordination, signed-field verification, broadcast-hash comparison and pending-transaction recovery.
 
 Mainnet/testnet chain IDs are closed to 56/97 and checked against RPC responses. BEP-20 transfers use a code-reviewed token allowlist and exact `transfer(address,uint256)` calldata; arbitrary approvals and arbitrary contract calls are out of scope. Only the signed raw transaction can be relayed.
 
@@ -99,9 +105,9 @@ npm run pack:release
 
 These checks use synthetic fixtures only and do not connect to a funded wallet.
 
-### Package 1.0.3
+### Package 1.0.4
 
-Use `npm run pack:release` to build the distributable archive under `artifacts/`. The packaging script stages the reviewed production dependencies separately after the standard install. The packaged archive bundles TronWeb and its reviewed dependency tree, including ws 8.23.1 and axios 1.20.0. npm only applies overrides from the consuming project's root. The package check installs the archive in an empty project and checks the versions resolved by ethers and TronWeb. Bundled third-party code retains its upstream licenses. Rebuild the package when updating these dependencies.
+Use `npm run pack:release` to build the distributable archive under `artifacts/`. The packaging script stages the reviewed production dependencies separately after the standard install. The packaged archive bundles TronWeb and its reviewed dependency tree, including ws 8.23.1, axios 1.20.0 and semver 7.8.6. npm only applies overrides from the consuming project's root. The package check installs the archive in an empty project and checks the versions resolved by ethers and TronWeb. Bundled third-party code retains its upstream licenses. Rebuild the package when updating these dependencies.
 
 ### TRON relay and local signing
 

@@ -1,0 +1,4 @@
+module TronoxaVaultCore {
+    header "tronoxa_vault.h"
+    export *
+}

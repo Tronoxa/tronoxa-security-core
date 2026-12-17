@@ -1,5 +1,11 @@
 import type { JsonRpcTransport } from '@tronoxa/bsc-core';
+import { BSC_MAINNET_PUBLIC_RPC as MAINNET_RPC_URL } from './network-config';
 import { fetchWithDeviceSession } from '../lib/api';
+import { gatewayUnavailable, isBackendOffline, noteChainReachable } from '../lib/backend-availability';
+
+// Official BNB Chain mainnet endpoint. Device-session credentials belong only on our relay.
+const RELAY_ATTEMPT_MS = 9_000;
+class RelayUnreachable extends Error {}
 
 const ALLOWED_METHODS = new Set([
   'eth_chainId',
@@ -39,6 +45,7 @@ export class TronoxaBscRelayTransport implements JsonRpcTransport {
   readonly #broadcastUrl: string;
   readonly #fetcher: AuthenticatedFetch;
   #requestId = 0;
+  #readRelayFailed = false;
 
   constructor(
     apiBaseUrl?: string,
@@ -56,26 +63,58 @@ export class TronoxaBscRelayTransport implements JsonRpcTransport {
   ): Promise<unknown> {
     if (!ALLOWED_METHODS.has(method)) throw new Error('bsc_relay_method_not_allowed');
     validateSensitiveRequest(method, params);
+    const isBroadcast = method === 'eth_sendRawTransaction';
+    const isIndexedHistory = method === 'nr_getTransactionByAddress';
+    if (signal?.aborted) throw new Error('bsc_relay_aborted');
+    if (!isBroadcast && !isIndexedHistory && this.#readRelayFailed && await isBackendOffline()) {
+      return this.#requestDirect(method, params, signal);
+    }
+    if (!isBroadcast) this.#readRelayFailed = false;
+    try {
+      const url = isBroadcast ? this.#broadcastUrl : this.#readUrl;
+      return await requestRelayWithDeadline((relaySignal) => (
+        this.#call(url, this.#fetcher, method, params, relaySignal)
+      ), signal);
+    } catch (error) {
+      if (!(error instanceof RelayUnreachable) || isIndexedHistory || signal?.aborted
+        || !await isBackendOffline(true)) throw error;
+      if (!isBroadcast) this.#readRelayFailed = true;
+      // Broadcasting always tries the relay first and retains the exact signed payload.
+      return this.#requestDirect(method, params, signal);
+    }
+  }
+
+  async #requestDirect(method: string, params: readonly unknown[], signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) throw new Error('bsc_relay_aborted');
+    const chain = await this.#call(MAINNET_RPC_URL, fetch, 'eth_chainId', [], signal);
+    if (chain !== '0x38') throw new Error('bsc_fallback_chain_mismatch');
+    noteChainReachable();
+    if (method === 'eth_chainId') return chain;
+    return this.#call(MAINNET_RPC_URL, fetch, method, params, signal);
+  }
+
+  async #call(
+    url: string, fetcher: AuthenticatedFetch, method: string, params: readonly unknown[], signal?: AbortSignal,
+  ): Promise<unknown> {
     const id = ++this.#requestId;
-    let response: Response;
-    try {
-      const url = method === 'eth_sendRawTransaction' ? this.#broadcastUrl : this.#readUrl;
-      response = await this.#fetcher(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-        ...(signal ? { signal } : {}),
-      });
-    } catch {
-      throw new Error('bsc_relay_unavailable');
+    const response = await fetcher(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
+      ...(url === MAINNET_RPC_URL ? { credentials: 'omit', redirect: 'error' } as const : {}),
+      signal,
+    });
+    if (!response.ok) {
+      if (gatewayUnavailable(response.status)) {
+        const detail = await response.json().catch(() => null);
+        // Our relay returns structured JSON for configuration, policy and provider errors.
+        if (!detail?.code && !detail?.error && detail?.statusCode !== response.status) {
+          throw new RelayUnreachable('bsc_relay_unavailable');
+        }
+      }
+      throw new Error('bsc_relay_rejected');
     }
-    if (!response.ok) throw new Error('bsc_relay_unavailable');
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch {
-      throw new Error('bsc_relay_response_invalid');
-    }
+    const payload = await response.json().catch(() => { throw new Error('bsc_relay_response_invalid'); });
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
       throw new Error('bsc_relay_response_invalid');
     }
@@ -87,6 +126,29 @@ export class TronoxaBscRelayTransport implements JsonRpcTransport {
       || !Object.prototype.hasOwnProperty.call(envelope, 'result')
     ) throw new Error('bsc_relay_response_invalid');
     return envelope.result;
+  }
+}
+
+async function requestRelayWithDeadline<T>(
+  request: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal,
+): Promise<T> {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener('abort', cancel);
+  const timeout = setTimeout(cancel, RELAY_ATTEMPT_MS);
+  try {
+    return await request(controller.signal);
+  } catch (error) {
+    const expired = controller.signal.aborted && error instanceof Error
+      && (error.name === 'AbortError' || error.message === 'bsc_relay_aborted');
+    if (!signal?.aborted && (expired || error instanceof TypeError
+      || (error instanceof Error && /^(Network request failed|device_session_unavailable)$/i.test(error.message)))) {
+      throw new RelayUnreachable('bsc_relay_unavailable');
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', cancel);
   }
 }
 
