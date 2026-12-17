@@ -1,6 +1,6 @@
 {
   "name": "@tronoxa/security-core",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Open-source TRONOXA wallet key, vault, transaction validation and signing security core",
   "license": "MPL-2.0",
   "main": "dist/index.js",
@@ -26,8 +26,9 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "npm run test:signing && npm run test:vault && npm run verify:provenance",
+    "test": "npm run test:signing && npm run test:vault && npm run test:mobile && npm run verify:provenance",
     "test:signing": "node scripts/security-signing-smoke.cjs && node scripts/dependency-security-regression.cjs && node scripts/tron-build-fallback-smoke.cjs",
+    "test:mobile": "node integrations/mobile/scripts/tron-build-fallback-smoke.cjs && node integrations/mobile/scripts/trc20-broadcast-recovery-smoke.cjs",
     "test:vault": "node scripts/wallet-vault-smoke.cjs",
     "verify:provenance": "node scripts/verify-provenance.mjs",
     "prepack": "node -e \"throw Error('Use npm run pack:release to include reviewed dependencies')\"",
@@ -45,7 +46,8 @@
   },
   "overrides": {
     "ws": "^8.23.1",
-    "axios": "1.20.0"
+    "axios": "1.20.0",
+    "semver": "7.8.6"
   },
   "engines": {
     "node": ">=20"

@@ -8,6 +8,7 @@
  *
  * Existing SecureStore wallets are migrated once, verified, then removed.
  */
+import { AppState, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { WalletAccount } from './types';
@@ -44,9 +45,78 @@ let currentVault: WalletVault | null = null;
 let initializationPromise: Promise<WalletStorageBootstrapResult> | null = null;
 let mutationQueue: Promise<void> = Promise.resolve();
 
+const BACKGROUND_GRACE_MS = 3 * 60_000;
+let active = AppState.currentState === 'active';
+let androidBlurred = false;
+let grace: { wall: number; monotonic: number; timer: ReturnType<typeof setTimeout> } | null = null;
+let session = 0;
+let opening: Promise<void> | null = null;
+let resolveFirstActive: (() => void) | undefined;
+const firstActive = active ? Promise.resolve() : new Promise<void>((resolve) => {
+  resolveFirstActive = resolve;
+});
+
+function endGrace() {
+  if (!grace) return;
+  clearTimeout(grace.timer);
+  grace = null;
+  session++;
+  currentVault = null;
+  opening = null;
+}
+
+// The OS can suspend JS timers until after the app returns to the foreground.
+function checkDeadline() {
+  if (!grace) return;
+  const elapsed = Date.now() - grace.wall;
+  if (elapsed < 0 || elapsed >= BACKGROUND_GRACE_MS ||
+      performance.now() - grace.monotonic >= BACKGROUND_GRACE_MS) {
+    endGrace();
+  }
+}
+
+function updateVaultActivity(nextActive: boolean) {
+  checkDeadline();
+  if (active === nextActive) return;
+  active = nextActive;
+  if (!active) {
+    const timer = setTimeout(() => {
+      if (grace?.timer === timer) endGrace();
+    }, BACKGROUND_GRACE_MS);
+    grace = { wall: Date.now(), monotonic: performance.now(), timer };
+    return;
+  }
+  if (grace) clearTimeout(grace.timer);
+  grace = null;
+  resolveFirstActive?.();
+  resolveFirstActive = undefined;
+  void getVault().catch(() => undefined);
+}
+
+AppState.addEventListener('change', (state) => updateVaultActivity(state === 'active' && !androidBlurred));
+if (Platform.OS === 'android') {
+  AppState.addEventListener('blur', () => {
+    androidBlurred = true;
+    updateVaultActivity(false);
+  });
+  AppState.addEventListener('focus', () => {
+    androidBlurred = false;
+    updateVaultActivity(AppState.currentState === 'active');
+  });
+}
+
+function sessionUsable(expected: number) {
+  checkDeadline();
+  return (active || grace !== null) && expected === session;
+}
+
+function requireSession(expected: number) {
+  if (!sessionUsable(expected)) throw new Error('wallet_vault_inactive');
+}
+
 export function initializeWalletStorage(): Promise<WalletStorageBootstrapResult> {
   if (!initializationPromise) {
-    initializationPromise = initializeWalletStorageOnce().catch((error) => {
+    initializationPromise = firstActive.then(() => initializeWalletStorageOnce(session)).catch((error) => {
       initializationPromise = null;
       throw error;
     });
@@ -54,7 +124,7 @@ export function initializeWalletStorage(): Promise<WalletStorageBootstrapResult>
   return initializationPromise;
 }
 
-async function initializeWalletStorageOnce(): Promise<WalletStorageBootstrapResult> {
+async function initializeWalletStorageOnce(startSession: number): Promise<WalletStorageBootstrapResult> {
   let [encryptedVault, pendingVault, encodedKey] = await Promise.all([
     AsyncStorage.getItem(VAULT_STORAGE_KEY),
     AsyncStorage.getItem(PENDING_VAULT_STORAGE_KEY),
@@ -72,18 +142,20 @@ async function initializeWalletStorageOnce(): Promise<WalletStorageBootstrapResu
   }
 
   if (mode === 'open') {
-    currentVault = decryptWalletVault(encryptedVault!, encodedKey!);
+    const vault = decryptWalletVault(encryptedVault!, encodedKey!);
+    if (sessionUsable(startSession)) currentVault = vault;
     await AsyncStorage.removeItem(PENDING_VAULT_STORAGE_KEY);
-    await deleteLegacyWalletStorage(currentVault.index);
+    await deleteLegacyWalletStorage(vault.index);
     return { reinstalled: false, migratedWallets: 0 };
   }
 
   if (mode === 'resume') {
-    currentVault = decryptWalletVault(pendingVault!, encodedKey!);
+    const vault = decryptWalletVault(pendingVault!, encodedKey!);
+    if (sessionUsable(startSession)) currentVault = vault;
     await AsyncStorage.setItem(VAULT_STORAGE_KEY, pendingVault!);
     await AsyncStorage.removeItem(PENDING_VAULT_STORAGE_KEY);
-    await deleteLegacyWalletStorage(currentVault.index);
-    return { reinstalled: false, migratedWallets: currentVault.index.length };
+    await deleteLegacyWalletStorage(vault.index);
+    return { reinstalled: false, migratedWallets: vault.index.length };
   }
 
   if (mode === 'reinstall') {
@@ -94,7 +166,7 @@ async function initializeWalletStorageOnce(): Promise<WalletStorageBootstrapResu
     await deleteLegacyWalletStorage(legacyIds);
     await SecureStore.deleteItemAsync(VAULT_KEY_KEYCHAIN_KEY, SECRET_OPTS);
     const bootstrapped = await bootstrapVault(emptyWalletVault());
-    currentVault = bootstrapped.vault;
+    if (sessionUsable(startSession)) currentVault = bootstrapped.vault;
     return { reinstalled: true, migratedWallets: 0 };
   }
 
@@ -105,7 +177,7 @@ async function initializeWalletStorageOnce(): Promise<WalletStorageBootstrapResu
 
   const legacyVault = await readLegacyWalletVault();
   const bootstrapped = await bootstrapVault(legacyVault);
-  currentVault = bootstrapped.vault;
+  if (sessionUsable(startSession)) currentVault = bootstrapped.vault;
 
   // Verify the committed ciphertext before removing a single legacy Keychain
   // entry. If any step above fails, every old wallet remains recoverable.
@@ -140,20 +212,48 @@ async function bootstrapVault(vault: WalletVault): Promise<{ vault: WalletVault;
 }
 
 async function getVault(): Promise<WalletVault> {
+  const expected = session;
+  requireSession(expected);
   await initializeWalletStorage();
+  requireSession(expected);
+  if (!currentVault) {
+    if (!opening) {
+      const pendingWrites = mutationQueue;
+      opening = pendingWrites.then(async () => {
+        requireSession(expected);
+        const [encrypted, key] = await Promise.all([
+          AsyncStorage.getItem(VAULT_STORAGE_KEY),
+          SecureStore.getItemAsync(VAULT_KEY_KEYCHAIN_KEY, SECRET_OPTS),
+        ]);
+        requireSession(expected);
+        if (!encrypted || !key) throw new Error('wallet_vault_commit_incomplete');
+        currentVault = decryptWalletVault(encrypted, key);
+      }).finally(() => {
+        if (expected === session) opening = null;
+      });
+    }
+    await opening;
+    requireSession(expected);
+  }
   if (!currentVault) throw new Error('wallet_vault_not_initialized');
   return currentVault;
 }
 
 async function mutateVault(change: (next: WalletVault) => void): Promise<void> {
+  const expected = session;
+  await getVault();
+  requireSession(expected);
   const operation = mutationQueue.then(async () => {
-    const next = cloneWalletVault(await getVault());
+    requireSession(expected);
+    if (!currentVault) throw new Error('wallet_vault_not_initialized');
+    const next = cloneWalletVault(currentVault);
     change(next);
     const key = await SecureStore.getItemAsync(VAULT_KEY_KEYCHAIN_KEY, SECRET_OPTS);
     if (!key) throw new Error('wallet_vault_key_missing');
+    requireSession(expected);
     const encrypted = encryptWalletVault(next, key);
     await AsyncStorage.setItem(VAULT_STORAGE_KEY, encrypted);
-    currentVault = decryptWalletVault(encrypted, key);
+    if (sessionUsable(expected)) currentVault = next;
   });
   mutationQueue = operation.catch(() => undefined);
   return operation;
@@ -198,7 +298,10 @@ export async function writeSecret(id: string, value: string): Promise<void> {
 }
 
 export async function readSecret(id: string): Promise<string | null> {
-  return (await getVault()).secrets[id] ?? null;
+  const expected = session;
+  const vault = await getVault();
+  requireSession(expected);
+  return vault.secrets[id] ?? null;
 }
 
 export async function removeWallet(id: string): Promise<void> {

@@ -46,6 +46,14 @@ jobs:
           npm run build
           npm test
 
+      - name: Check the distributed archive
+        run: npm run test:package
+
+      - name: Test the native wallet vault
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/wallet-vault-target
+        run: cargo test --locked --manifest-path integrations/mobile/native/wallet-vault/Cargo.toml
+
       - name: Dependency audit
         id: npm_audit
         run: |

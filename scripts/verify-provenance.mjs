@@ -2,47 +2,29 @@ import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
-const root = process.cwd();
-const manifestPath = path.join(root, 'provenance', 'bsc-files.sha256');
-const manifest = await readFile(manifestPath, 'utf8');
-const expected = new Map();
-
-for (const line of manifest.trim().split(/\r?\n/)) {
-  const match = /^([0-9a-f]{64})  (.+)$/.exec(line);
-  if (!match) throw new Error(`Invalid provenance line: ${line}`);
-  expected.set(match[2], match[1]);
-}
-
-async function walk(relativeDirectory) {
-  const entries = await readdir(path.join(root, relativeDirectory), { withFileTypes: true });
-  const output = [];
-  for (const entry of entries) {
-    const relative = path.posix.join(relativeDirectory, entry.name);
-    if (entry.isDirectory()) output.push(...await walk(relative));
-    else if (!entry.name.endsWith('.map')) output.push(relative);
+async function walk(dir, ignoreMaps) {
+  const files = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const file = path.posix.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...await walk(file, ignoreMaps));
+    else if (!entry.isFile()) throw Error('Unexpected file type at ' + file);
+    else if (!ignoreMaps || !file.endsWith('.map')) files.push(file);
   }
-  return output;
+  return files;
 }
 
-const actualFiles = [
-  ...await walk('packages/bsc-core'),
-  ...await walk('integrations/mobile-bsc'),
-].sort();
-
-const expectedFiles = [...expected.keys()].sort();
-if (JSON.stringify(actualFiles) !== JSON.stringify(expectedFiles)) {
-  throw new Error('BSC provenance file set does not match the manifest');
-}
-
-for (const relative of actualFiles) {
-  const contents = await readFile(path.join(root, relative));
-  const normalizedContents = Buffer.from(contents.toString('utf8').replace(/\r\n/g, '\n'));
-  const digest = createHash('sha256')
-    .update(normalizedContents)
-    .digest('hex');
-  if (digest !== expected.get(relative)) {
-    throw new Error(`BSC provenance mismatch: ${relative}`);
+async function verify(scope, directories) {
+  const manifest = await readFile('provenance/' + scope + '-files.sha256', 'utf8');
+  const files = (await Promise.all(directories.map(dir => walk(dir, scope === 'bsc')))).flat().sort();
+  if (!files.length) throw Error('No files found for ' + scope);
+  const lines = [];
+  for (const file of files) {
+    const hash = createHash('sha256').update(await readFile(file)).digest('hex');
+    lines.push(hash + '  ' + file);
   }
+  if (lines.join('\n') + '\n' !== manifest) throw Error('File set or checksum mismatch for ' + scope);
+  console.log('Verified ' + files.length + ' ' + scope + ' provenance files.');
 }
 
-console.log(`Verified ${actualFiles.length} BSC provenance files.`);
+await verify('bsc', ['packages/bsc-core', 'integrations/mobile-bsc']);
+await verify('mobile', ['integrations/mobile']);
