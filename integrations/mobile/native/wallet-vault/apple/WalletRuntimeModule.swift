@@ -27,6 +27,8 @@ public final class WalletRuntimeModule: Module {
 
     public func definition() -> ModuleDefinition {
         Name("TronoxaWalletRuntime")
+        Constant("reportsSigningAuthorization") { true }
+        Events("onSigningAuthorized")
         Constant("canOpenImportedWallets") { NativeWalletAccounts.ownsWalletCatalog }
         AsyncFunction("bootstrap") { (promise: Promise) in
             Self.perform(promise, ensureActive: false) { try WalletRuntimeStore.bootstrap() }
@@ -94,7 +96,7 @@ public final class WalletRuntimeModule: Module {
                 }
             }
         }
-        AsyncFunction("reviewAndSign") { (id: String, kind: String, network: String, payload: String, reason: String, promise: Promise) in
+        AsyncFunction("reviewAndSign") { (id: String, kind: String, network: String, payload: String, reason: String, requestId: Int?, promise: Promise) in
             DispatchQueue.main.async {
                 guard NativeWalletAccounts.ownsWalletCatalog, UIApplication.shared.applicationState == .active else {
                     promise.reject("E_WALLET_RUNTIME_UNAVAILABLE", "E_WALLET_RUNTIME_UNAVAILABLE"); return
@@ -112,7 +114,11 @@ public final class WalletRuntimeModule: Module {
                             guard let presenter = self.appContext?.utilities?.currentViewController() else {
                                 promise.reject("E_AUTH_CANCELLED", "E_AUTH_CANCELLED"); return
                             }
-                            review.authenticate(reason: reason, labels: labels, from: presenter, pending: pending, promise: promise)
+                            review.authenticate(reason: reason, labels: labels, from: presenter, pending: pending, promise: promise) {
+                                if kind == "bscTransaction", let requestId {
+                                    self.sendEvent("onSigningAuthorized", ["requestId": requestId])
+                                }
+                            }
                         }
                     } catch { promise.reject("E_UNSUPPORTED_TRANSACTION", "E_UNSUPPORTED_TRANSACTION") }
                 }
