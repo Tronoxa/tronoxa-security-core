@@ -19,6 +19,8 @@ class WalletRuntimeModule : Module() {
 
     override fun definition() = ModuleDefinition {
         Name("TronoxaWalletRuntime")
+        Constant("reportsSigningAuthorization") { true }
+        Events("onSigningAuthorized")
         Constant("canOpenImportedWallets") { canOpenImportedWallets }
         OnCreate { main.post {
             val activity = appContext.currentActivity as? androidx.fragment.app.FragmentActivity
@@ -83,7 +85,7 @@ class WalletRuntimeModule : Module() {
                 }
             }
         }
-        AsyncFunction("reviewAndSign") { id: String, kind: String, network: String, payload: String, reason: String, promise: Promise ->
+        AsyncFunction("reviewAndSign") { id: String, kind: String, network: String, payload: String, reason: String, requestId: Int?, promise: Promise ->
             if (!canOpenImportedWallets || destroyed) reject(promise, "E_WALLET_RUNTIME_UNAVAILABLE")
             else {
                 val originalEpoch = epoch
@@ -97,12 +99,17 @@ class WalletRuntimeModule : Module() {
                         authenticate(reason.ifBlank { "Confirm transaction" }) { result ->
                             if (result != NativeAuth.VERIFIED || epoch != originalEpoch || destroyed) {
                                 review.close(); reject(promise,authError(result))
-                            } else worker.execute {
-                                review.use {
-                                    try {
-                                        val signature = it.confirm(ctx)
-                                        promise.resolve(if (kind == "sponsorship") "0x$signature" else signature)
-                                    } catch (_: Exception) { reject(promise,"E_SIGNING_UNAVAILABLE") }
+                            } else {
+                                if (kind == "bscTransaction" && requestId != null) {
+                                    sendEvent("onSigningAuthorized", mapOf("requestId" to requestId))
+                                }
+                                worker.execute {
+                                    review.use {
+                                        try {
+                                            val signature = it.confirm(ctx)
+                                            promise.resolve(if (kind == "sponsorship") "0x$signature" else signature)
+                                        } catch (_: Exception) { reject(promise,"E_SIGNING_UNAVAILABLE") }
+                                    }
                                 }
                             }
                         }

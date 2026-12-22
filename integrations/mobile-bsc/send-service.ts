@@ -21,6 +21,7 @@ import {
 } from './signed-transaction-outbox';
 
 const QUOTE_LIFETIME_MS = 120_000;
+const PREFLIGHT_FRESH_MS = 15_000;
 const MAX_REMEMBERED_QUOTES = 256;
 const DEFAULT_MAXIMUM_FEE_WEI = 10_000_000_000_000_000n;
 const DEFAULT_MAXIMUM_GAS_PRICE_WEI = 20_000_000_000n;
@@ -57,6 +58,7 @@ export type BscSendProgress = 'broadcasting' | 'confirming';
 export type BscSendContext = Readonly<{
   energyOrderId?: string;
   onProgress?: (progress: BscSendProgress) => void;
+  onRequote?: (quote: BscSendQuote) => void;
 }>;
 
 export type ReplacePendingBscRequest = Readonly<{
@@ -97,8 +99,69 @@ export function createBscSendService(config: BscSendServiceConfig) {
   const consumed = new Set<string>();
   const replacements = new Map<string, Promise<StoredBscTransaction>>();
   const pendingChecks = new Map<string, Promise<void>>();
+  let spendRevision = 0;
+  const directQuotes = new WeakMap<BscSendQuote, () => Promise<BscSendQuote>>();
 
-  async function prepareQuote(request: PrepareBscSendRequest): Promise<BscSendQuote> {
+  type AccountReads = {
+    token: Promise<bigint>;
+    bnb: Promise<bigint>;
+    gasPrice: Promise<bigint>;
+  };
+
+  // One draft per mounted send screen, bound to this service's chain and token.
+  function createBep20Preflight(walletId: string, sender: string) {
+    const asset = resolveAsset('USDT_BEP20');
+    if (asset.kind !== 'USDT_BEP20') throw new Error('bsc_usdt_not_configured');
+    const assetToken = asset.token;
+    const from = config.core.toChecksumAddress(sender);
+    let balance: { token: Promise<bigint>; started: number; revision: number } | undefined;
+    let account: AccountReads | undefined;
+    let draft: { key: string; reads: AccountReads; result: Promise<BscSendQuote> } | undefined;
+
+    function tokenBalance() {
+      const time = now();
+      if (balance && balance.revision === spendRevision && time >= balance.started && time - balance.started < PREFLIGHT_FRESH_MS) {
+        return balance.token;
+      }
+      const token = config.client.getTokenBalance(from, assetToken);
+      balance = { token, started: time, revision: spendRevision };
+      void token.catch(() => { if (balance?.token === token) balance = undefined; });
+      return token;
+    }
+
+    function accountReads() {
+      const token = tokenBalance();
+      if (account?.token === token) return account;
+      const reads = {
+        token,
+        bnb: config.client.getBnbBalance(from),
+        gasPrice: config.client.getGasPrice(),
+      };
+      account = reads;
+      void Promise.all([reads.token, reads.bnb, reads.gasPrice]).catch(() => {
+        if (account === reads) account = undefined;
+      });
+      return reads;
+    }
+
+    function getQuote(recipient: string, amount: string): Promise<BscSendQuote> {
+      const to = config.core.toChecksumAddress(recipient);
+      const key = to + ':' + config.core.parseBscUsdt(amount);
+      const reads = accountReads();
+      if (draft?.key === key && draft.reads === reads) return draft.result;
+      const result = buildQuote({ walletId, from, recipient: to, amount, asset: 'USDT_BEP20' }, reads)
+        .then(quote => {
+          directQuotes.set(quote, () => getQuote(to, amount));
+          return quote;
+        });
+      draft = { key, reads, result };
+      void result.catch(() => { if (draft?.result === result) draft = undefined; });
+      return result;
+    }
+    return { warm: () => accountReads().token, tokenBalance, getQuote };
+  }
+
+  async function buildQuote(request: PrepareBscSendRequest, reads?: AccountReads): Promise<BscSendQuote> {
     assertSendEnabled(flags, config.client.chainId);
     const asset = resolveAsset(request.asset);
     const from = config.core.toChecksumAddress(request.from);
@@ -108,14 +171,7 @@ export function createBscSendService(config: BscSendServiceConfig) {
     const amountBaseUnits = asset.kind === 'BNB'
       ? config.core.parseBnb(request.amount)
       : config.core.parseBscUsdt(request.amount);
-    const tokenBalances = asset.kind === 'USDT_BEP20'
-      ? await checkTokenBalancesBeforeEstimation(asset, from, amountBaseUnits)
-      : undefined;
-    const [nonce, fee, balances] = await Promise.all([
-      config.client.getPendingNonce(from),
-      estimateFee(asset, from, recipient, amountBaseUnits),
-      tokenBalances ?? readBalances(asset, from),
-    ]);
+    const { nonce, fee, balances } = await checkTransfer(asset, from, recipient, amountBaseUnits, reads);
     const prepared = prepareTransaction(asset, from, recipient, amountBaseUnits, nonce, fee);
     assertCurrentBalances(asset, prepared, balances, amountBaseUnits);
     const createdAtMs = now();
@@ -146,7 +202,9 @@ export function createBscSendService(config: BscSendServiceConfig) {
       && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(context.energyOrderId)) {
       throw new Error('bsc_energy_order_id_invalid');
     }
-    validateQuote(quote, now());
+    // Only exact objects issued by a direct-send preflight can be refreshed this way.
+    const freshQuote = context.energyOrderId === undefined ? directQuotes.get(quote) : undefined;
+    validateQuote(quote, now(), !!freshQuote);
     const finished = completed.get(quote.id);
     if (finished) return finished;
     const active = inFlight.get(quote.id);
@@ -154,26 +212,25 @@ export function createBscSendService(config: BscSendServiceConfig) {
     if (consumed.has(quote.id)) throw new Error('bsc_send_quote_consumed');
 
     const operation = nonceCoordinator.runExclusive(quote.from, async () => {
-      validateQuote(quote, now());
-      const tokenBalances = quote.asset.kind === 'USDT_BEP20'
-        ? await checkTokenBalancesBeforeEstimation(quote.asset, quote.from, quote.amountBaseUnits)
-        : undefined;
-      const [pendingNonce, currentFee, balances] = await Promise.all([
-        config.client.getPendingNonce(quote.from),
-        estimateFee(quote.asset, quote.from, quote.recipient, quote.amountBaseUnits),
-        tokenBalances ?? readBalances(quote.asset, quote.from),
-      ]);
-      if (pendingNonce !== quote.nonce) throw new Error('bsc_nonce_changed_requote_required');
-      if (currentFee.maximumFee > quote.fee.maximumFee) throw new Error('bsc_fee_changed_requote_required');
-      const prepared = prepareTransaction(
-        quote.asset,
-        quote.from,
-        quote.recipient,
-        quote.amountBaseUnits,
-        pendingNonce,
-        currentFee,
-      );
-      assertCurrentBalances(quote.asset, prepared, balances, quote.amountBaseUnits);
+      validateQuote(quote, now(), !!freshQuote);
+      const current = freshQuote ? await freshQuote()
+        : await checkTransfer(quote.asset, quote.from, quote.recipient, quote.amountBaseUnits);
+      if ('id' in current) {
+        validateQuote(current, now());
+        if (now() - quote.createdAtMs > QUOTE_LIFETIME_MS) {
+          context.onRequote?.(current);
+          throw new Error('bsc_quote_expired');
+        }
+      }
+      const { nonce, fee: currentFee } = current;
+      if (nonce !== quote.nonce || currentFee.maximumFee > quote.fee.maximumFee) {
+        if ('id' in current) context.onRequote?.(current);
+        throw new Error(nonce !== quote.nonce ? 'bsc_nonce_changed_requote_required' : 'bsc_fee_changed_requote_required');
+      }
+      const prepared = prepareTransaction(quote.asset, quote.from, quote.recipient, quote.amountBaseUnits, nonce, currentFee);
+      if ('balances' in current) {
+        assertCurrentBalances(quote.asset, prepared, current.balances, quote.amountBaseUnits);
+      }
 
       let rawTransaction = '';
       try {
@@ -218,6 +275,7 @@ export function createBscSendService(config: BscSendServiceConfig) {
         rememberBounded(completed, quote.id, confirmed);
         return confirmed;
       } finally {
+        if (rawTransaction) spendRevision++;
         // JavaScript strings cannot be zeroed, but dropping the last local
         // reference promptly avoids retaining signed bytes in this service.
         rawTransaction = '';
@@ -338,6 +396,7 @@ export function createBscSendService(config: BscSendServiceConfig) {
           }).catch(() => undefined);
           return waitForFirstConfirmation(visible);
         } finally {
+          if (rawTransaction) spendRevision++;
           rawTransaction = '';
         }
       });
@@ -380,6 +439,7 @@ export function createBscSendService(config: BscSendServiceConfig) {
           }
         }
         if (!visible) return;
+        spendRevision++;
         current = await markStoredBscTransactionNetworkSeen(current.hash);
         await deleteSignedBscTransaction(current.hash).catch(() => undefined);
       }
@@ -481,16 +541,29 @@ export function createBscSendService(config: BscSendServiceConfig) {
     }
   }
 
+  async function checkTransfer(asset: BscSendAsset, from: string, recipient: string, amount: bigint, reads?: AccountReads) {
+    const tokenBalances = asset.kind === 'USDT_BEP20'
+      ? await checkTokenBalancesBeforeEstimation(asset, from, amount, reads)
+      : undefined;
+    const [nonce, fee, balances] = await Promise.all([
+      config.client.getPendingNonce(from),
+      estimateFee(asset, from, recipient, amount, reads),
+      tokenBalances ?? readBalances(asset, from),
+    ]);
+    return { nonce, fee, balances };
+  }
+
   async function estimateFee(
     asset: BscSendAsset,
     from: string,
     recipient: string,
     amount: bigint,
+    reads?: AccountReads,
   ): Promise<FeeEstimate> {
     try {
       return await (asset.kind === 'BNB'
         ? config.core.estimateBnbTransfer(config.client, { from, to: recipient, value: amount }, feeGuard)
-        : config.core.estimateTokenTransfer(config.client, {
+        : config.core.estimateTokenTransfer(reads ? feeClientWithPrice(reads.gasPrice) : config.client, {
             from,
             recipient,
             token: asset.token,
@@ -502,15 +575,15 @@ export function createBscSendService(config: BscSendServiceConfig) {
     }
   }
 
-  async function readBalances(asset: BscSendAsset, from: string): Promise<Readonly<{
+  async function readBalances(asset: BscSendAsset, from: string, reads?: AccountReads): Promise<Readonly<{
     bnb: bigint;
     token?: bigint;
   }>> {
     try {
       if (asset.kind === 'BNB') return { bnb: await config.client.getBnbBalance(from) };
       const [bnb, token] = await Promise.all([
-        config.client.getBnbBalance(from),
-        config.client.getTokenBalance(from, asset.token),
+        reads?.bnb ?? config.client.getBnbBalance(from),
+        reads?.token ?? config.client.getTokenBalance(from, asset.token),
       ]);
       return { bnb, token };
     } catch {
@@ -518,9 +591,20 @@ export function createBscSendService(config: BscSendServiceConfig) {
     }
   }
 
-  async function checkTokenBalancesBeforeEstimation(asset: BscSendAsset, from: string, amount: bigint) {
+  // Reuse the gas price while keeping simulation and the core's fee guards on the real client.
+  function feeClientWithPrice(price: Promise<bigint>): BscReadClient {
+    return new Proxy(config.client, {
+      get(client, key) {
+        if (key === 'getGasPrice') return () => price;
+        const value = Reflect.get(client, key, client);
+        return typeof value === 'function' ? value.bind(client) : value;
+      },
+    });
+  }
+
+  async function checkTokenBalancesBeforeEstimation(asset: BscSendAsset, from: string, amount: bigint, reads?: AccountReads) {
     if (amount <= 0n) throw new config.core.BscError('INVALID_AMOUNT', 'Token amount must be greater than zero');
-    const balances = await readBalances(asset, from);
+    const balances = await readBalances(asset, from, reads);
     // A node can reject simulation/estimation before assertBalances is reached.
     // Report known balance failures first instead of disguising them as RPC errors.
     if (balances.token === undefined || balances.token < amount) {
@@ -566,12 +650,12 @@ export function createBscSendService(config: BscSendServiceConfig) {
     });
   }
 
-  function validateQuote(quote: BscSendQuote, currentTimeMs: number): void {
+  function validateQuote(quote: BscSendQuote, currentTimeMs: number, willRefresh = false): void {
     if (quote.chainId !== config.client.chainId) throw new Error('bsc_quote_wrong_chain');
     if (
       !Number.isSafeInteger(quote.createdAtMs)
       || currentTimeMs < quote.createdAtMs
-      || currentTimeMs > quote.createdAtMs + QUOTE_LIFETIME_MS
+      || (!willRefresh && currentTimeMs > quote.createdAtMs + QUOTE_LIFETIME_MS)
     ) {
       throw new Error('bsc_quote_expired');
     }
@@ -639,7 +723,13 @@ export function createBscSendService(config: BscSendServiceConfig) {
     return { gasLimit, gasPrice };
   }
 
-  return Object.freeze({ prepareQuote, executeConfirmedQuote, replacePendingTransaction, resumePending });
+  return Object.freeze({
+    prepareQuote: (request: PrepareBscSendRequest) => buildQuote(request),
+    createBep20Preflight,
+    executeConfirmedQuote,
+    replacePendingTransaction,
+    resumePending,
+  });
 }
 
 function replacementFee(gasLimit: bigint, gasPrice: bigint): FeeEstimate {

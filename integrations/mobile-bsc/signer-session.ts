@@ -4,9 +4,28 @@ import type { WalletAccount } from '../wallet/types';
 import type { TronoxaBscCore } from './adapter';
 import { walletRuntime, type WalletSigner } from '../wallet/native-runtime';
 
+let nextReviewId = 0;
+
+async function requestSignature(signer: WalletSigner, tx: Transaction, onAuthorized?: () => void) {
+  const runtime = walletRuntime();
+  const args = [signer.walletId, 'bscTransaction', tx.chainId.toString(), tx.unsignedSerialized.slice(2), signer.reason] as const;
+  if (!onAuthorized || !runtime.reportsSigningAuthorization) return runtime.reviewAndSign(...args);
+
+  const requestId = ++nextReviewId;
+  const subscription = runtime.addListener('onSigningAuthorized', event => {
+    if (event.requestId === requestId) onAuthorized();
+  });
+  try {
+    return await runtime.reviewAndSign(...args, requestId);
+  } finally {
+    subscription.remove();
+  }
+}
+
 export async function withAuthorizedBscSigner<T>(
   core: TronoxaBscCore, wallet: WalletAccount, signer: WalletSigner,
   operation: (signer: TransactionSigner) => Promise<T>,
+  onAuthorized?: () => void,
 ): Promise<T> {
   if (wallet.isWatchOnly || wallet.type === 'watch_only' || wallet.id !== signer.walletId) throw new Error('bsc_watch_only_cannot_sign');
   if (!wallet.networkAddresses?.bsc) throw new Error('bsc_address_not_provisioned');
@@ -18,8 +37,7 @@ export async function withAuthorizedBscSigner<T>(
       if (from && getAddress(String(from)) !== expected) throw new Error('bsc_signer_address_mismatch');
       const tx = Transaction.from(fields as Parameters<typeof Transaction.from>[0]);
       if (tx.signature) throw new Error('bsc_already_signed');
-      const raw = await walletRuntime().reviewAndSign(wallet.id, 'bscTransaction', tx.chainId.toString(),
-        tx.unsignedSerialized.slice(2), signer.reason);
+      const raw = await requestSignature(signer, tx, onAuthorized);
       if (!/^[0-9a-f]{128}0[01]$/i.test(raw)) throw new Error('bsc_signature_invalid');
       tx.signature = Signature.from('0x' + raw);
       if (recoverAddress(tx.unsignedHash, tx.signature) !== expected) throw new Error('bsc_signer_address_mismatch');

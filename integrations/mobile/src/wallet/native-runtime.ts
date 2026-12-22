@@ -24,7 +24,9 @@ type Runtime = {
   addWatchOnly(name: string, tron: string, bsc: string | null): Promise<string>;
   provisionBscAddress(walletId: string): Promise<string>;
   authorizeDisclosure(walletId: string, mode: DisclosureMode, reason: string): Promise<string>;
-  reviewAndSign(walletId: string, kind: ReviewKind, network: string, payload: string, reason: string): Promise<string>;
+  readonly reportsSigningAuthorization?: boolean;
+  addListener(event: 'onSigningAuthorized', listener: (event: { requestId: number }) => void): { remove(): void };
+  reviewAndSign(walletId: string, kind: ReviewKind, network: string, payload: string, reason: string, requestId?: number): Promise<string>;
 };
 
 // This store bundle requires its native module. Installation/keystore failures must propagate.
