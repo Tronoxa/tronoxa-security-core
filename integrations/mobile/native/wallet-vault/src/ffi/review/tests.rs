@@ -113,6 +113,10 @@ fn production_abi_reviews_owned_bytes_and_each_confirmation_consumes_the_handle(
         assert_eq!(model["walletId"], ID);
         assert_eq!(model["network"], "bsc-mainnet");
         assert!(model["operation"].is_object());
+        let body = model["presentation"]["en"]["body"].as_str().unwrap();
+        assert!(body.contains("0.000000000123456789 BNB"));
+        assert!(body.contains("0.000021 BNB"));
+        assert!(body.contains(model["operation"]["to"].as_str().unwrap()));
         tv_catalog_free(display);
         let mut sig = [0u8; 65];
         assert_eq!(
@@ -142,6 +146,15 @@ fn production_abi_reviews_owned_bytes_and_each_confirmation_consumes_the_handle(
             ),
             0
         );
+        let sponsor: Value = serde_json::from_slice(CStr::from_ptr(display).to_bytes()).unwrap();
+        assert_eq!(
+            sponsor["presentation"]["en"]["title"],
+            "Request free energy"
+        );
+        assert!(sponsor["presentation"]["ar"]["body"]
+            .as_str()
+            .unwrap()
+            .contains(RECIPIENT));
         tv_catalog_free(display);
         assert_eq!(
             tv_review_confirm(output, path.as_ptr(), KEY.as_ptr(), sig.as_mut_ptr(), 65),

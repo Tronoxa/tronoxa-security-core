@@ -77,13 +77,15 @@ export function isBackendUnavailable(error: unknown): boolean {
 }
 
 /** Only idempotent reads use this path. A business rejection must reach its caller intact. */
-export async function readBackendJson<T>(url: string, failure: string, timeoutMs = 8_000): Promise<T> {
+export async function readBackendJson<T>(
+  url: string, failure: string, timeoutMs = 8_000, headers?: Record<string, string>,
+): Promise<T> {
   let outageCandidate = false;
   try {
     return await withTimeout(timeoutMs, async signal => {
       let response: Response;
       try {
-        response = await fetch(url, { signal });
+        response = await fetch(url, headers ? { signal, headers } : { signal });
       } catch (error) {
         outageCandidate = true;
         throw error;

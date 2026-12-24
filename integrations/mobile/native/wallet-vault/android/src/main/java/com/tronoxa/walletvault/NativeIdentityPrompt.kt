@@ -46,15 +46,17 @@ internal class NativeIdentityPrompt(private val activity: Activity, private val 
         authentication.execute {
             val currentLanguage = WalletLabels.language(application)
             val policy = runCatching { NativePinVerification.policy(application) }.getOrNull()
+            val cipher = if (policy?.biometric == true)
+                runCatching { BiometricGate.prepare(application, policy.binding) }.getOrNull() else null
             main.post {
                 if (finished) return@post
                 language = currentLanguage
                 if (activity.isFinishing || activity.isDestroyed || policy == null) { end(NativeAuth.UNAVAILABLE); return@post }
                 val bio = activity as? FragmentActivity
                 val available = policy.biometric && bio != null && BiometricManager.from(activity)
-                    .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+                    .canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
                 try {
-                    if (available) showBiometric(policy, bio!!) else showForm(policy)
+                    if (available && cipher != null) showBiometric(policy, bio!!, cipher) else showForm(policy)
                 } catch (_: RuntimeException) { end(NativeAuth.UNAVAILABLE) }
             }
         }
@@ -73,23 +75,35 @@ internal class NativeIdentityPrompt(private val activity: Activity, private val 
         onVerified(result)
     }
 
-    private fun showBiometric(policy: NativePinVerification.Policy, host: FragmentActivity) {
+    private fun showBiometric(policy: NativePinVerification.Policy, host: FragmentActivity, cipher: javax.crypto.Cipher) {
         val biometric = BiometricPrompt(host, { action -> main.post(action) }, object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                if (finished) return
+                if (finished || prompt == null) return
+                prompt = null
                 authentication.execute {
-                    val ok = runCatching { NativePinVerification.reset(application) }.isSuccess
-                    main.post { end(if (ok) NativeAuth.VERIFIED else NativeAuth.UNAVAILABLE) }
+                    val ok = runCatching {
+                        check(result.cryptoObject?.cipher === cipher && BiometricGate.prove(cipher))
+                        val current = NativePinVerification.policy(application)
+                        check(current.biometric && current.binding == policy.binding)
+                        NativePinVerification.reset(application)
+                    }.isSuccess
+                    main.post {
+                        if (ok) end(NativeAuth.VERIFIED)
+                        else if (!finished) runCatching { showForm(policy) }.onFailure { end(NativeAuth.UNAVAILABLE) }
+                    }
                 }
             }
             override fun onAuthenticationError(code: Int, message: CharSequence) {
+                if (prompt == null) return
                 prompt = null
                 if (!finished) try { showForm(policy) } catch (_: RuntimeException) { end(NativeAuth.UNAVAILABLE) }
             }
         })
         prompt = biometric
-        biometric.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle(WalletLabels.text(language,title))
-            .setNegativeButtonText(WalletLabels.text(language,"Use PIN")).setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK).build())
+        try { biometric.authenticate(BiometricPrompt.PromptInfo.Builder().setTitle(WalletLabels.text(language,title))
+            .setNegativeButtonText(WalletLabels.text(language,"Use PIN")).setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG).build(),
+            BiometricPrompt.CryptoObject(cipher))
+        } catch (_: RuntimeException) { prompt = null; showForm(policy) }
     }
 
     private fun showForm(policy: NativePinVerification.Policy) {
@@ -170,6 +184,11 @@ internal class NativeIdentityPrompt(private val activity: Activity, private val 
             authentication.execute {
                 val result = try { runCatching { NativePinVerification.verify(application, chars) }.getOrNull() }
                     finally { chars.fill('\u0000') }
+                if (result?.ok == true && policy.biometric) runCatching {
+                    val current = NativePinVerification.policy(application)
+                    if (current.biometric && current.binding == policy.binding)
+                        BiometricGate.bindAfterPin(application, current.binding)
+                }
                 main.post {
                     if (finished) return@post
                     busy = false

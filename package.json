@@ -1,6 +1,6 @@
 {
   "name": "@tronoxa/security-core",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Open-source TRONOXA wallet key, vault, transaction validation and signing security core",
   "license": "MPL-2.0",
   "main": "dist/index.js",
@@ -46,7 +46,7 @@
   },
   "overrides": {
     "ws": "^8.23.1",
-    "axios": "1.20.0",
+    "axios": "1.22.0",
     "semver": "7.8.6"
   },
   "engines": {

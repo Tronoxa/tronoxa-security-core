@@ -5,9 +5,10 @@ import UIKit
 
 final class WalletSigningReview {
     private let handle: OpaquePointer
+    let summary: TransactionSummary
     private let sponsorship: Bool
 
-    init(id: String, kind: String, network: String, payload: String) throws {
+    init(id: String, kind: String, network: String, payload: String, language: String) throws {
         guard !id.isEmpty, !payload.isEmpty, payload.utf8.count <= 2_000_000 else { throw CocoaError(.coderInvalidValue) }
         let bundle = Bundle.main
         let code: UInt32
@@ -20,7 +21,7 @@ final class WalletSigningReview {
             code = n
         case "bscTransaction":
             let configured = bundle.object(forInfoDictionaryKey: "TronoxaVaultBscChainId")
-            guard let trusted = configured == nil ? "97" : configured as? String,
+            guard let trusted = configured as? String,
                   network == trusted, let n = ["56": UInt32(1), "97": 2][trusted]
             else { throw CocoaError(.coderInvalidValue) }
             code = n
@@ -57,10 +58,8 @@ final class WalletSigningReview {
                     }
                 }
             }
-            guard let review, let json,
-                  let model = try JSONSerialization.jsonObject(with: Data(bytes: json, count: strlen(json))) as? [String: Any],
-                  model["walletId"] as? String == id, model["operation"] is [String: Any]
-            else { throw CocoaError(.fileReadCorruptFile) }
+            guard let review, let json else { throw CocoaError(.fileReadCorruptFile) }
+            summary = try TransactionSummary.parse(Data(bytes: json, count: strlen(json)), id: id, language: language)
             handle = review
             sponsorship = isSponsorship
         } catch {
@@ -80,34 +79,57 @@ final class WalletSigningReview {
 
     deinit { tv_review_free(handle) }
 
-    @MainActor func authenticate(reason: String, labels: WalletPINLabels, from presenter: UIViewController,
-                                 pending: WalletForegroundPolicy.Pending, promise: Promise, onAuthorized: @escaping () -> Void) {
+    @MainActor func authenticate(labels: WalletPINLabels, from presenter: UIViewController,
+                                 pending: WalletForegroundPolicy.Pending, promise: Promise, directId: Int? = nil, onAuthorized: @escaping () -> Void) {
         let policy = WalletForegroundLifecycle.policy
         guard (try? policy.checkPending(pending)) != nil, UIApplication.shared.applicationState == .active,
               presenter.viewIfLoaded?.window != nil else {
             promise.reject("E_AUTH_CANCELLED", "E_AUTH_CANCELLED"); return
         }
-        let title = reason.isEmpty ? labels.identity : String(reason.prefix(200))
-        WalletIdentity.shared.authenticate(reason: title, labels: labels, presenter: presenter) { allowed in
+        guard !WalletIdentity.shared.isAuthenticating else {
+            promise.reject("E_AUTH_CANCELLED", "E_AUTH_CANCELLED"); return
+        }
+        TransactionReviewController.show(summary, labels: labels, from: presenter, directId: directId) { [weak presenter] accepted in
+            guard accepted, let presenter, presenter.viewIfLoaded?.window != nil,
+                  presenter.presentedViewController == nil, UIApplication.shared.applicationState == .active,
+                  (try? policy.checkPending(pending)) != nil else {
+                promise.reject("E_AUTH_CANCELLED", "E_AUTH_CANCELLED"); return
+            }
+            self.authenticateReviewed(labels: labels, from: presenter, pending: pending,
+                                      promise: promise, onAuthorized: onAuthorized)
+        }
+    }
+
+    @MainActor private func authenticateReviewed(labels: WalletPINLabels, from presenter: UIViewController,
+        pending: WalletForegroundPolicy.Pending, promise: Promise, onAuthorized: @escaping () -> Void) {
+        let policy = WalletForegroundLifecycle.policy
+        WalletIdentity.shared.authenticate(reason: summary.title, labels: labels, presenter: presenter) { allowed in
             guard allowed, UIApplication.shared.applicationState != .background,
                   let approval = try? policy.authorize(pending) else {
                 promise.reject("E_AUTH_CANCELLED", "E_AUTH_CANCELLED"); return
             }
             onAuthorized()
             WalletRuntimeStore.queue.async {
-                do {
-                    try policy.check(approval)
-                    var bytes = [UInt8](repeating: 0, count: 65)
-                    try NativeVaultDeviceKey.withKey(create: false) { dir, key in
-                        try policy.check(approval)
-                        try bytes.withUnsafeMutableBufferPointer { out in
-                            try WalletRuntimeStore.check(tv_review_confirm(self.handle, dir.path, key, out.baseAddress, out.count))
-                        }
-                    }
-                    try policy.check(approval)
-                    promise.resolve((self.sponsorship ? "0x" : "") + bytes.map { String(format: "%02x", $0) }.joined())
-                } catch { promise.reject("E_SIGNING_FAILED", "E_SIGNING_FAILED") }
+                do { promise.resolve(try self.sign(approval)) }
+                catch { promise.reject("E_SIGNING_FAILED", "E_SIGNING_FAILED") }
             }
         }
+    }
+
+    func sign(_ approval: WalletForegroundPolicy.Approval, check: () throws -> Void = {}) throws -> String {
+        let policy = WalletForegroundLifecycle.policy
+        try check()
+        try policy.check(approval)
+        var bytes = [UInt8](repeating: 0, count: 65)
+        try NativeVaultDeviceKey.withKey(create: false) { dir, key in
+            try policy.check(approval)
+            try check()
+            try bytes.withUnsafeMutableBufferPointer { out in
+                try WalletRuntimeStore.check(tv_review_confirm(self.handle, dir.path, key, out.baseAddress, out.count))
+            }
+        }
+        try policy.check(approval)
+        try check()
+        return (sponsorship ? "0x" : "") + bytes.map { String(format: "%02x", $0) }.joined()
     }
 }

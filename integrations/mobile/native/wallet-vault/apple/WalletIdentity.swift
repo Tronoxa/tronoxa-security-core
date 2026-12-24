@@ -2,6 +2,7 @@ import CommonCrypto
 import Foundation
 import LocalAuthentication
 import UIKit
+import Security
 
 private enum WalletPIN {
     struct Record: Decodable {
@@ -67,12 +68,64 @@ private enum WalletPIN {
     }
 }
 
+// Independent Keychain challenge. No wallet key, PIN or recovery material
+// is stored under an enrollment-dependent access control.
+private enum BiometricGate {
+    private static let service = "com.tronoxa.biometric-gate.v2"
+    private static let marker = "tronoxa.security.bio-bound.v2"
+
+    static func identity() throws -> Data? {
+        guard try NativeVaultBootstrap.protected("tronoxa.security.biometrics.v1") == Data("true".utf8) else { return nil }
+        let generation = try NativeVaultBootstrap.protected("tronoxa.security.bio-generation.v2") ?? Data("legacy".utf8)
+        let salt = try WalletPIN.record().salt
+        guard !salt.isEmpty else { return nil }
+        return Data(salt.base64EncodedString().utf8) + Data([0]) + generation
+    }
+
+    private static func query(_ id: Data) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: id.base64EncodedString()]
+    }
+
+    static func verify(_ id: Data, context: LAContext) -> Bool {
+        guard (try? NativeVaultBootstrap.protected(marker)) == id else { return false }
+        var request = query(id)
+        request[kSecUseAuthenticationContext] = context
+        request[kSecReturnData] = true
+        var output: CFTypeRef?
+        guard SecItemCopyMatching(request as CFDictionary, &output) == errSecSuccess,
+              let token = output as? Data, token.count == 32 else { return false }
+        return (try? identity()) == id
+    }
+
+    // An invalidated item stays unusable until explicit re-enablement.
+    static func bindAfterPin(_ id: Data) throws {
+        guard try identity() == id else { return }
+        let old = try NativeVaultBootstrap.protected(marker)
+        guard old != id, LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil),
+              let acl = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+                                                        .biometryCurrentSet, nil) else { return }
+        var token = Data(count: 32)
+        guard token.withUnsafeMutableBytes({ (bytes: UnsafeMutableRawBufferPointer) in
+            SecRandomCopyBytes(kSecRandomDefault, bytes.count, bytes.baseAddress!)
+        }) == errSecSuccess else { return }
+        var add = query(id)
+        add[kSecAttrAccessControl] = acl
+        add[kSecValueData] = token
+        let status = SecItemAdd(add as CFDictionary, nil)
+        guard status == errSecSuccess || status == errSecDuplicateItem else { return }
+        try NativeVaultBootstrap.setProtected(id, name: marker)
+        if let old { SecItemDelete(query(old) as CFDictionary) }
+    }
+}
+
 /// Global single flight with the same app PIN, biometric preference and persisted lockouts as the app lock.
 @MainActor final class WalletIdentity {
     static let shared = WalletIdentity()
+    private var binding: Data?
     private var context: LAContext?
     private weak var dialog: UIViewController?
     private var request: UUID?
+    var isAuthenticating: Bool { request != nil }
     private var completion: ((Bool) -> Void)?
     private init() {
         NotificationCenter.default.addObserver(self, selector: #selector(background),
@@ -91,6 +144,7 @@ private enum WalletPIN {
         let callback = completion
         completion = nil
         request = nil
+        binding = nil
         context?.invalidate()
         context = nil
         dialog?.dismiss(animated: false)
@@ -99,23 +153,22 @@ private enum WalletPIN {
     }
 
     func authenticate(reason: String, labels: WalletPINLabels, presenter: UIViewController, done: @escaping (Bool) -> Void) {
-        guard request == nil, UIApplication.shared.applicationState == .active,
+        guard request == nil, !TransactionReviewController.isReviewing, UIApplication.shared.applicationState == .active,
               (try? WalletPIN.record()) != nil else { done(false); return }
         let token = UUID()
         request = token
         completion = done
         let la = LAContext()
         la.localizedFallbackTitle = labels.usePIN
-        let enabled = (try? NativeVaultBootstrap.protected("tronoxa.security.biometrics.v1")) == Data("true".utf8)
-        guard enabled, la.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) else {
-            promptPIN(reason: reason, labels: labels, presenter: presenter, token: token)
-            return
-        }
+        la.localizedReason = reason
         context = la
-        la.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { success, _ in
+        WalletRuntimeStore.queue.async {
+            let id = try? BiometricGate.identity()
+            let allowed = id.map { BiometricGate.verify($0, context: la) } ?? false
             DispatchQueue.main.async {
-                guard self.request == token else { return }
-                if success {
+                guard self.request == token, UIApplication.shared.applicationState != .background else { return }
+                self.binding = id
+                if allowed {
                     do { try WalletPIN.write(.init(failed: 0, lockedUntil: 0)); self.complete(true) }
                     catch { self.complete(false) }
                 } else {
@@ -132,9 +185,14 @@ private enum WalletPIN {
         let count = record.pinLength == 6 ? 6 : 4
         let panel = WalletPINDialog(reason: reason, digits: count, lockedUntil: attempts.lockedUntil, labels: labels)
         panel.cancel = { self.complete(false) }
+        let enrollment = binding
         panel.check = { [weak panel] pin in
             WalletRuntimeStore.queue.async {
-                let result = Result { (try WalletPIN.verify(pin), try WalletPIN.attempts()) }
+                let result = Result { () throws -> (Bool, WalletPIN.Attempts) in
+                    let verified = try WalletPIN.verify(pin)
+                    if verified, let enrollment { try? BiometricGate.bindAfterPin(enrollment) }
+                    return (verified, try WalletPIN.attempts())
+                }
                 DispatchQueue.main.async {
                     guard self.request == token else { return }
                     switch result {

@@ -163,7 +163,9 @@ unsafe fn prepare_result(
         if out.is_null() || display.is_null() {
             return Err(VaultError::InvalidInput);
         }
-        let (approval, model) = operation()?;
+        let (approval, mut model) = operation()?;
+        // Build both native displays here, from the same decoded operation as the frozen handle.
+        model["presentation"] = crate::review_presentation::presentation(&model)?;
         let json = CString::new(model.to_string()).map_err(|_| VaultError::Corrupt)?;
         out.write(Box::into_raw(Box::new(approval)));
         display.write(json.into_raw());

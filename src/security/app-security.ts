@@ -4,6 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 
 const PIN_KEY = 'tronoxa.security.pin.v1';
 const ATTEMPTS_KEY = 'tronoxa.security.pin-attempts.v1';
+const BIO_GENERATION = 'tronoxa.security.bio-generation.v2';
 const BIOMETRICS_KEY = 'tronoxa.security.biometrics.v1';
 // crypto-browserify runs on the React Native JS runtime. Keep this asynchronous
 // so PIN creation never blocks navigation or freezes Expo Go.
@@ -171,6 +172,8 @@ export async function isBiometricsEnabled() {
 }
 
 export async function setBiometricsEnabled(enabled: boolean) {
+  // A fresh opt-in allows a new binding only after a verified native app PIN.
+  if (enabled) await SecureStore.setItemAsync(BIO_GENERATION, randomSalt().toString('base64'), secureOptions);
   await SecureStore.setItemAsync(BIOMETRICS_KEY, enabled ? 'true' : 'false', secureOptions);
 }
 
@@ -224,5 +227,6 @@ export async function clearAppSecurityStorage(): Promise<void> {
     SecureStore.deleteItemAsync(PIN_KEY, secureOptions),
     SecureStore.deleteItemAsync(ATTEMPTS_KEY, secureOptions),
     SecureStore.deleteItemAsync(BIOMETRICS_KEY, secureOptions),
+    SecureStore.deleteItemAsync(BIO_GENERATION, secureOptions),
   ]);
 }

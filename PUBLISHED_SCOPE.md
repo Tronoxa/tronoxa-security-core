@@ -1,6 +1,6 @@
-# Security Core 1.0.5 source scope
+# Security Core 1.0.6 source scope
 
-The mobile reference is TRONOXA application commit `e70c1269374e23719635fdb0c89d11643bb61bc1`. The commit identifies the source reviewed here. It does not establish which version is running on a device.
+The mobile reference is TRONOXA application commit `242bb226f0f63a9b3aea722e592f22041a4c43f9`. The commit identifies the source reviewed here. It does not establish which version is running on a device.
 
 ## Source mapping
 
@@ -19,15 +19,23 @@ The native Rust sources cover encrypted storage, migration from the v2 format, t
 
 The mobile TRON code includes the direct route, fallback policy and pending transfer outbox. On a rate-limited broadcast, the wallet checks visibility by transaction ID before it can forward the same unexpired signed transaction. The tests simulate ambiguous responses and recovery. The relay can see signed transfers and public transaction details.
 
+## Energy-assisted review
+
+The Rust review presentation and platform transaction summaries expose the decoded transaction fields for review. The native energy plan binds a specific transfer to its payment or sponsorship. A signed TRON transfer can be sent to the service for temporary custody and submission even when the phone is offline. Possession of these bytes allows submission of that transaction until it expires. The backend enforces the intended order of payment, resource checks and submission. This public snapshot excludes the backend and cannot establish its behavior. Device secrets and wallet signing keys stay on the device.
+
+## Dependency scope
+
+The standalone package pins Axios 1.22.0 for TronWeb. The mobile application at the recorded commit has a separate dependency lock. The source comparisons above apply only to the listed files. Package audit results do not cover the application or backend dependency trees.
+
 ## Compatibility and limits
 
 The standalone entry point under `src/` retains the JavaScript wallet helpers and v2 codec for compatibility. The v2 reference in `src/wallet/storage.ts` also illustrates foreground expiry. The current mobile entry points are in `integrations/mobile/src/wallet/`. The standalone signing example uses a restricted relay and has no persistent mobile outbox.
 
 This release includes reviewable security components and synthetic tests. It excludes general UI, branding, commercial logic, provider configuration, deployment credentials, user data and store signing material. The bridges depend on the application and platform SDKs. The snapshot alone cannot build the full mobile app. Checksums and attestations identify the release files, without certifying an installed app or replacing an independent audit.
 
-## Evidence for the 1.0.5 snapshot
+## Evidence for the 1.0.6 snapshot
 
-Resolve the public source commit from the `v1.0.5` tag. The application reference at the top of this document identifies the source for each row. Store build and OTA identity require [separate evidence](provenance/STORE_VERIFICATION.md).
+Resolve the public source commit from the `v1.0.6` tag. The application reference at the top of this document identifies the source for each row. Store build and OTA identity require [separate evidence](provenance/STORE_VERIFICATION.md).
 
 | Property | Implementation | What a reviewer can check |
 | --- | --- | --- |
@@ -47,7 +55,7 @@ AES-256-GCM protects the stored record. Decryption and signing require plaintext
 
 At the reference application commit, the screen function `BscSendScreen.confirmAndSend` obtains wallet authorization, then calls `executeConfirmedQuote` with an adapter bound to the expected address. The public snapshot starts at that service boundary.
 
-1. The [mobile send service](integrations/mobile-bsc/send-service.ts) builds a quote for BNB or the configured BEP-20 token. Before signing, it validates the quote, serializes sends for that account, checks the pending nonce, balances and the maximum fee. A direct BEP-20 transfer may reuse a matching preflight for up to 15 seconds. A changed nonce or increased maximum fee requires a fresh quote.
+1. The [mobile send service](integrations/mobile-bsc/send-service.ts) builds a quote for BNB or the configured BEP-20 token. Before signing, it validates the quote, serializes sends for that account, checks the pending nonce, balances and the maximum fee. A direct BEP-20 transfer may reuse a matching preflight for up to 30 seconds. A changed nonce or increased maximum fee requires a fresh quote.
 2. The [signer session](integrations/mobile-bsc/signer-session.ts) binds the wallet ID and expected address, serializes the unsigned transaction, and calls native `reviewAndSign` with its chain ID and bytes. Follow the [Android](integrations/mobile/native/wallet-vault/android/src/main/java/com/tronoxa/walletvault/WalletRuntimeModule.kt) and [iOS](integrations/mobile/native/wallet-vault/apple/WalletRuntimeModule.swift) entry points into Rust review. The [iOS authorization callback](integrations/mobile/native/wallet-vault/apple/WalletSigningReview.swift) and Android runtime can report progress before the signature is available. Only the matching request ID is sent to the UI. The application navigation and installed binary require separate verification.
 3. The adapter verifies the recovered signing address. The BSC package decodes the signed transaction and compares sender, destination, chain ID, nonce, value, calldata, gas limit and fee fields against the prepared request. The mobile service persists signed bytes for recovery before broadcast. The [transport](integrations/mobile-bsc/relay-transport.ts) submits the raw signed transaction. Quote expiry limits when a quote can be signed. It does not impose a two-minute network expiry on signed BSC transfers.
 

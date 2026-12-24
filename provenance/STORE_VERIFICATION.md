@@ -1,14 +1,14 @@
 # Verify the security core used by a store build
 
-Resolve the `v1.0.5` source commit from its release tag and check it against the workflow attestation. The mobile source reference is `e70c1269374e23719635fdb0c89d11643bb61bc1`. The public release subjects are archives and their checksum manifest. A store AAB, Play-delivered APK, iOS build and active OTA bundle are separate artifacts.
+Resolve the `v1.0.6` source commit from its release tag and check it against the workflow attestation. The mobile source reference is `242bb226f0f63a9b3aea722e592f22041a4c43f9`. The public release subjects are archives and their checksum manifest. A store AAB, Play-delivered APK, iOS build and active OTA bundle are separate artifacts.
 
 ## Verify the public release
 
 In an empty directory, use a current GitHub CLI with artifact attestation support. Check the manifest's attestation against the repository, build workflow and source commit, then verify every listed archive.
 
 ```sh
-source_commit=$(gh api repos/Tronoxa/tronoxa-security-core/commits/v1.0.5 --jq .sha)
-gh release download v1.0.5 --repo Tronoxa/tronoxa-security-core \
+source_commit=$(gh api repos/Tronoxa/tronoxa-security-core/commits/v1.0.6 --jq .sha)
+gh release download v1.0.6 --repo Tronoxa/tronoxa-security-core \
   --pattern SHA256SUMS --pattern '*.tgz' --pattern '*.tar.gz' --pattern '*.sigstore.json'
 gh attestation verify SHA256SUMS --repo Tronoxa/tronoxa-security-core \
   --bundle tronoxa-security-core-${source_commit}.sigstore.json \
@@ -17,7 +17,7 @@ gh attestation verify SHA256SUMS --repo Tronoxa/tronoxa-security-core \
 sha256sum --check SHA256SUMS
 ```
 
-In a checkout of the same tag, run `npm run verify:provenance` to check the published file manifests. Review the [mobile source mapping](../PUBLISHED_SCOPE.md#source-mapping) and [BSC package reference](BSC_PROVENANCE.md). The GitHub attestation identifies the workflow and source of its subjects. None of the public v1.0.5 subjects identifies a store binary.
+In a checkout of the same tag, run `npm run verify:provenance` to check the published file manifests. Review the [mobile source mapping](../PUBLISHED_SCOPE.md#source-mapping) and [BSC package reference](BSC_PROVENANCE.md). The GitHub attestation identifies the workflow and source of its subjects. None of the public v1.0.6 subjects identifies a store binary.
 
 ## Match a particular Google Play installation
 

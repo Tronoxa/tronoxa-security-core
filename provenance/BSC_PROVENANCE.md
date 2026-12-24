@@ -1,6 +1,6 @@
 # BSC/BEP-20 Provenance
 
-This snapshot records the BSC code used by TRONOXA at application commit `e70c1269374e23719635fdb0c89d11643bb61bc1`.
+This snapshot records the BSC code used by TRONOXA at application commit `242bb226f0f63a9b3aea722e592f22041a4c43f9`.
 
 ## Vendored core
 
@@ -46,8 +46,8 @@ The hash list detects local drift in the public snapshot. A future application u
 
 ## BEP-20 broadcast and confirmation update
 
-The integration keeps the balance and fee preflight controls from application PR #202 and adds isolated broadcast routing, bounded retries, a durable signed-transaction outbox, network-visibility gating, and first-confirmation tracking. A locally derived hash remains internal until an RPC node can retrieve the transaction. This source snapshot corresponds to application commit `e70c1269374e23719635fdb0c89d11643bb61bc1`; it is not a store binary or binary-equivalence claim.
+The integration keeps the balance and fee preflight controls from application PR #202 and adds isolated broadcast routing, bounded retries, a durable signed-transaction outbox, network-visibility gating, and first-confirmation tracking. A locally derived hash remains internal until an RPC node can retrieve the transaction. This source snapshot corresponds to application commit `242bb226f0f63a9b3aea722e592f22041a4c43f9`; it is not a store binary or binary-equivalence claim.
 
-## Direct BEP-20 review in 1.0.5
+## Direct BEP-20 review in 1.0.6
 
-Direct sends can reuse a preflight for the same draft for up to 15 seconds. The service refreshes stale estimates and requests another review on an increased maximum fee, a changed nonce or an expired quote. Energy orders use their own confirmation checks. The native authorization event is scoped to the matching request and carries no signature or transaction data.
+Direct sends can reuse a preflight for the same draft for up to 30 seconds. The service refreshes stale estimates and requests another review on an increased maximum fee, a changed nonce or an expired quote. Energy orders use their own confirmation checks. The native authorization event is scoped to the matching request and carries no signature or transaction data.

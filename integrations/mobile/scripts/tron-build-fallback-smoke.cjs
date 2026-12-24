@@ -106,6 +106,36 @@ async function main() {
   process.env.EXPO_PUBLIC_TRON_FULL_NODE = primary;
   process.env.EXPO_PUBLIC_TRON_NETWORK = 'mainnet';
   delete process.env.EXPO_PUBLIC_API_URL;
+  const paired = fixture();
+  const transfer = await paired.api.previewUsdtTransfer(owner, recipient, '2.5');
+  const originalPayload = transfer.payload;
+  assert.ok(originalPayload.length > 0);
+  assert.equal(paired.storage.size, 0);
+  assert.equal(paired.events.some(e => e.method === 'SIGN' || e.method === 'wallet/broadcasttransaction'), false);
+  const before = paired.events.length;
+  await assert.rejects(paired.api.sendTrc20Transfer(owner, '2.5', signer, token, 6, 'USDT', 0, undefined, transfer), /E_AUTH_CANCELLED/);
+  await assert.rejects(paired.api.sendTrc20Transfer(recipient, '2.6', signer, token, 6, 'USDT', 0, undefined, transfer), /E_AUTH_CANCELLED/);
+  assert.equal(paired.events.length, before);
+  await paired.api.sendTrc20Transfer(recipient, '2.5', signer, token, 6, 'USDT', 0, undefined, transfer);
+  assert.equal(paired.events.at(-1).body.raw_data_hex, originalPayload);
+  assert.equal(paired.events.slice(before).filter(e => e.method === 'SIGN').length, 1);
+  assert.equal(paired.events.slice(before).filter(e => e.method === 'wallet/triggersmartcontract').length, 0);
+
+  const previewFixture = fixture();
+  const draft = await previewFixture.api.previewTrxPayment(recipient, '2.5', owner, 0);
+  assert.deepEqual(previewFixture.events.map(e => e.method), ['wallet/getblock']);
+  assert.equal(previewFixture.storage.size, 0);
+  const payPreview = (to, amount, permission = 0) =>
+    previewFixture.api.sendTrxPayment(to, amount, signer, undefined, permission, undefined, draft);
+  await assert.rejects(payPreview(owner, '2.5'), /payment_preview_mismatch/);
+  await assert.rejects(payPreview(recipient, '2.6'), /payment_preview_mismatch/);
+  await assert.rejects(payPreview(recipient, '2.5', 1), /payment_preview_mismatch/);
+  assert.deepEqual(previewFixture.events.map(e => e.method), ['wallet/getblock']);
+  await payPreview(recipient, '2.5');
+  assert.deepEqual(previewFixture.events.map(e => e.method),
+    ['wallet/getblock', 'SIGN', 'wallet/getsignweight', 'wallet/broadcasttransaction']);
+  assert.equal(previewFixture.events.at(-1).body.txID, draft.unsigned.txID);
+
   const normal = fixture();
   let route;
   await normal.api.sendTrxPayment(recipient, '2.5', signer, undefined, 0, (r) => { route = r; });
