@@ -111,7 +111,7 @@ These checks use synthetic fixtures only and do not connect to a funded wallet.
 
 ### Package 1.0.6
 
-Use `npm run pack:release` to build the distributable archive under `artifacts/`. The packaging script stages the reviewed production dependencies separately after the standard install. The packaged archive bundles TronWeb and its reviewed dependency tree, including ws 8.23.1, axios 1.20.0 and semver 7.8.6. npm only applies overrides from the consuming project's root. The package check installs the archive in an empty project and checks the versions resolved by ethers and TronWeb. Bundled third-party code retains its upstream licenses. Rebuild the package when updating these dependencies.
+Use `npm run pack:release` to build the distributable archive under `artifacts/`. The packaging script stages the reviewed production dependencies separately after the standard install. The packaged archive bundles TronWeb and its reviewed dependency tree, including ws 8.23.1, axios 1.22.0 and semver 7.8.6. npm only applies overrides from the consuming project's root. The package check installs the archive in an empty project and checks the versions resolved by ethers and TronWeb. Bundled third-party code retains its upstream licenses. Rebuild the package when updating these dependencies.
 
 ### TRON relay and local signing
 

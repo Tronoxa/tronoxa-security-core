@@ -23,6 +23,10 @@ The mobile TRON code includes the direct route, fallback policy and pending tran
 
 The Rust review presentation and platform transaction summaries expose the decoded transaction fields for review. The native energy plan binds a specific transfer to its payment or sponsorship. A signed TRON transfer can be sent to the service for temporary custody and submission even when the phone is offline. Possession of these bytes allows submission of that transaction until it expires. The backend enforces the intended order of payment, resource checks and submission. This public snapshot excludes the backend and cannot establish its behavior. Device secrets and wallet signing keys stay on the device.
 
+## Dependency scope
+
+The standalone package pins Axios 1.22.0 for TronWeb. The mobile application at the recorded commit has a separate dependency lock. The source comparisons above apply only to the listed files. Package audit results do not cover the application or backend dependency trees.
+
 ## Compatibility and limits
 
 The standalone entry point under `src/` retains the JavaScript wallet helpers and v2 codec for compatibility. The v2 reference in `src/wallet/storage.ts` also illustrates foreground expiry. The current mobile entry points are in `integrations/mobile/src/wallet/`. The standalone signing example uses a restricted relay and has no persistent mobile outbox.
