@@ -173,12 +173,23 @@ extern "C" JNIEXPORT jobject JNICALL VAULT_JNI(prepareReview)(JNIEnv* env, jobje
     auto prepare = sponsorship ? tv_sponsorship_prepare : tv_review_prepare;
     int status = prepare(path.string(), dataKey.key(), wallet.bytes(), wallet.size(), network,
                          input.bytes(), input.size(), &review, &json);
-    if (status != TV_OK || !review || !json) return nullptr;
-    // The existing app review remains visible. Only the frozen native handle is retained.
+    // The immutable review and its UTF-8 display travel together, never through React.
+    if (status != TV_OK || !review || !json) {
+        if (json) tv_catalog_free(json);
+        if (review) tv_review_free(review);
+        return nullptr;
+    }
+    const auto size = std::strlen(json);
+    auto data = size && size <= 4 * 1024 * 1024 ? env->NewByteArray(static_cast<jsize>(size)) : nullptr;
+    if (data) env->SetByteArrayRegion(data, 0, static_cast<jsize>(size), reinterpret_cast<const jbyte*>(json));
     tv_catalog_free(json);
+    if (!data || env->ExceptionCheck()) {
+        tv_review_free(review);
+        return nullptr;
+    }
     auto type = env->FindClass("com/tronoxa/walletvault/NativePreparedReview");
-    auto constructor = type ? env->GetMethodID(type, "<init>", "(J)V") : nullptr;
-    auto view = constructor ? env->NewObject(type, constructor, static_cast<jlong>(reinterpret_cast<uintptr_t>(review))) : nullptr;
+    auto constructor = type ? env->GetMethodID(type, "<init>", "(J[B)V") : nullptr;
+    auto view = constructor ? env->NewObject(type, constructor, static_cast<jlong>(reinterpret_cast<uintptr_t>(review)), data) : nullptr;
     if (!view) tv_review_free(review);
     return view;
 }

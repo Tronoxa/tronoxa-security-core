@@ -36,6 +36,8 @@ export type StoredBscTransaction = Readonly<{
   networkSeenAt?: string;
   /** Links an energy payment to its server order before broadcast for restart-safe recovery. */
   energyOrderId?: string;
+  /** Absolute deadline of the reviewed TRON transfer. Only for delegated energy fees. */
+  energyExpiresAt?: number;
   /** Set once the backend has finalized this payment and no further attach POST is needed. */
   energyPaymentAttachedAt?: string;
 }>;
@@ -49,8 +51,31 @@ export async function listStoredBscTransactions(walletId?: string): Promise<Stor
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 }
 
+type NewBscTransaction = Omit<StoredBscTransaction, 'version' | 'status' | 'createdAt' | 'updatedAt' | 'energyPaymentAttachedAt'>;
+
+// Only a fresh approval for the identical, never-observed BSC fee is eligible.
+// Missing legacy deadlines require the same explicit server expiry proof.
+export function matchesUnseenEnergyFee(previous: StoredBscTransaction, next: NewBscTransaction, now: number): boolean {
+  return previous.chainId === 56 && next.chainId === 56 &&
+    previous.asset === 'USDT_BEP20' && next.asset === previous.asset &&
+    previous.hash.toLowerCase() === next.hash.toLowerCase() &&
+    previous.walletId === next.walletId && previous.from === next.from && previous.to === next.to &&
+    previous.nonce === next.nonce && previous.amountBaseUnits === next.amountBaseUnits &&
+    previous.maximumFeeWei === next.maximumFeeWei && previous.gasLimit === next.gasLimit &&
+    previous.gasPriceWei === next.gasPriceWei &&
+    previous.status === 'pending' && previous.submissionState === 'submitting' &&
+    !previous.networkSeenAt && !previous.energyPaymentAttachedAt && !previous.blockNumber &&
+    !previous.failureCode && !previous.replacementHash &&
+    !!previous.energyOrderId && !!next.energyOrderId &&
+    previous.energyOrderId.toLowerCase() !== next.energyOrderId.toLowerCase() &&
+    (previous.energyExpiresAt === undefined || previous.energyExpiresAt <= now) &&
+    next.submissionState === 'submitting' && next.energyExpiresAt !== undefined &&
+    next.energyExpiresAt > now + 3000 && next.energyExpiresAt <= now + 300_000;
+}
+
 export async function storePendingBscTransaction(
-  transaction: Omit<StoredBscTransaction, 'version' | 'status' | 'createdAt' | 'updatedAt' | 'energyPaymentAttachedAt'>,
+  transaction: NewBscTransaction,
+  verifiedRetry?: StoredBscTransaction,
 ): Promise<StoredBscTransaction> {
   const now = new Date().toISOString();
   const pending = assertTransaction({
@@ -63,6 +88,18 @@ export async function storePendingBscTransaction(
   let stored = pending;
   await mutate((transactions) => {
     const existing = transactions.find((item) => item.hash.toLowerCase() === pending.hash.toLowerCase());
+    if (verifiedRetry) {
+      // Compare again inside the serialized mutation. Never replace a newer
+      // binding, a receipt, or a payment another refresh has already seen.
+      if (!existing || existing.energyOrderId !== verifiedRetry.energyOrderId ||
+          existing.energyExpiresAt !== verifiedRetry.energyExpiresAt ||
+          existing.updatedAt !== verifiedRetry.updatedAt ||
+          !matchesUnseenEnergyFee(existing, pending, Date.now()) ||
+          transactions.some(item => item !== existing && item.hash.toLowerCase() === pending.hash.toLowerCase())) {
+        throw new Error('bsc_transaction_hash_conflict');
+      }
+      return [pending, ...transactions.filter(item => item !== existing)];
+    }
     if (existing) {
       if (
         existing.chainId !== pending.chainId
@@ -76,6 +113,7 @@ export async function storePendingBscTransaction(
         || existing.gasPriceWei !== pending.gasPriceWei
         || existing.nonce !== pending.nonce
         || existing.energyOrderId !== pending.energyOrderId
+        || existing.energyExpiresAt !== pending.energyExpiresAt
         || existing.submissionState !== pending.submissionState
       ) throw new Error('bsc_transaction_hash_conflict');
       stored = existing;
@@ -221,6 +259,8 @@ function assertTransaction(value: unknown): StoredBscTransaction {
     || (transaction.networkSeenAt !== undefined && !isIsoDate(transaction.networkSeenAt))
     || (transaction.submissionState === 'submitting' && transaction.networkSeenAt !== undefined)
     || (transaction.submissionState === 'network_seen' && transaction.networkSeenAt === undefined)
+    || (transaction.energyExpiresAt !== undefined && (!transaction.energyOrderId ||
+      !Number.isSafeInteger(transaction.energyExpiresAt) || transaction.energyExpiresAt <= 0))
     || (transaction.energyOrderId !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(transaction.energyOrderId))
     || (transaction.energyPaymentAttachedAt !== undefined && (
       !isIsoDate(transaction.energyPaymentAttachedAt)

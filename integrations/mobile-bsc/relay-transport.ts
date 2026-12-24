@@ -1,6 +1,6 @@
 import type { JsonRpcTransport } from '@tronoxa/bsc-core';
 import { BSC_MAINNET_PUBLIC_RPC as MAINNET_RPC_URL } from './network-config';
-import { fetchWithDeviceSession } from '../lib/api';
+import { fetchWithDeviceSession, noteDirectPayment } from '../lib/api';
 import { gatewayUnavailable, isBackendOffline, noteChainReachable } from '../lib/backend-availability';
 
 // Official BNB Chain mainnet endpoint. Device-session credentials belong only on our relay.
@@ -10,6 +10,7 @@ class RelayUnreachable extends Error {}
 const ALLOWED_METHODS = new Set([
   'eth_chainId',
   'eth_blockNumber',
+  'eth_getBlockByNumber',
   'eth_getBalance',
   'eth_getTransactionCount',
   'eth_gasPrice',
@@ -90,7 +91,11 @@ export class TronoxaBscRelayTransport implements JsonRpcTransport {
     if (chain !== '0x38') throw new Error('bsc_fallback_chain_mismatch');
     noteChainReachable();
     if (method === 'eth_chainId') return chain;
-    return this.#call(MAINNET_RPC_URL, fetch, method, params, signal);
+    const result=await this.#call(MAINNET_RPC_URL, fetch, method, params, signal);
+    if (method === 'eth_sendRawTransaction') {
+      try { noteDirectPayment?.(result,'BNB Chain'); } catch { /* optional diagnostics */ }
+    }
+    return result;
   }
 
   async #call(
@@ -153,6 +158,12 @@ async function requestRelayWithDeadline<T>(
 }
 
 function validateSensitiveRequest(method: string, params: readonly unknown[]): void {
+  if (method === 'eth_getBlockByNumber') {
+    if (params.length !== 2 || params[0] !== 'finalized' || params[1] !== false) {
+      throw new Error('bsc_relay_params_invalid');
+    }
+    return;
+  }
   if (method === 'eth_sendRawTransaction') {
     if (
       params.length !== 1

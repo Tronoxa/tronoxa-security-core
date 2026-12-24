@@ -29,9 +29,11 @@ TRON smart-contract execution consumes on-chain resources. TRC-20 transfers comm
 3. **Execution:** the user reviews and signs the TRC-20 transfer locally. The signed transaction is broadcast to TRON and consumes available delegated resources according to protocol rules.
 4. **Local security:** keys remain on the user's device throughout the flow. TRONOXA cannot reconstruct the wallet, approve the transfer or sign on the user's behalf.
 
-## Mobile security snapshot in 1.0.5
+## Mobile security snapshot in 1.0.6
 
-This update publishes the direct BEP-20 preflight and the Android and iOS authorization progress event. The event carries a request ID for the UI. Signing, transaction verification and broadcast still require the normal review path. The Rust vault and the vendored BSC package are unchanged from 1.0.4.
+This release covers the native review data, authorization for energy-assisted TRON transfers, biometric checks, BEP-20 preflight reuse and pending-transfer recovery. The standalone JavaScript API and the vendored BSC package retain their previous interfaces.
+
+For eligible transfers the phone signs the reviewed USDT transfer locally and hands the signed transaction to the service before an energy payment is broadcast. The service can submit those exact bytes while the transaction is valid, even if the phone disconnects. The intended policy checks payment or sponsorship and energy availability before broadcast. Users rely on the service to enforce that timing and protect the temporary signed data. A signature alone cannot enforce those conditions.
 
 The [mobile snapshot](integrations/mobile/) includes the Rust v3 vault, selected Android and iOS security bridges, migration checks, local transaction review, TRON routing and recovery of pending transfers. The [scope manifest](PUBLISHED_SCOPE.md) identifies the application revision. Compare files with the [mobile SHA-256 list](provenance/mobile-files.sha256). See [BSC integration](integrations/mobile-bsc/) for the corresponding native signer calls.
 
@@ -107,7 +109,7 @@ npm run pack:release
 
 These checks use synthetic fixtures only and do not connect to a funded wallet.
 
-### Package 1.0.5
+### Package 1.0.6
 
 Use `npm run pack:release` to build the distributable archive under `artifacts/`. The packaging script stages the reviewed production dependencies separately after the standard install. The packaged archive bundles TronWeb and its reviewed dependency tree, including ws 8.23.1, axios 1.20.0 and semver 7.8.6. npm only applies overrides from the consuming project's root. The package check installs the archive in an empty project and checks the versions resolved by ethers and TronWeb. Bundled third-party code retains its upstream licenses. Rebuild the package when updating these dependencies.
 
@@ -117,7 +119,7 @@ With the default mainnet endpoint, transient failures during transaction constru
 
 The relay can see transaction details, including public addresses, amounts and signatures. The signing key and recovery phrase stay with the local signer. The backend supplies any upstream provider credentials. Do not embed secrets in public environment variables or URLs.
 
-The optional final callback on `sendTrxPayment` and `sendTrc20Transfer` reports the route. If broadcast status is uncertain, reconcile the original transaction ID before initiating another payment. The mobile snapshot includes the persistent TRC-20 outbox in AsyncStorage. The standalone example has no persistent outbox. See [recovery data and retention](PUBLISHED_SCOPE.md#tron-transfer-recovery).
+The optional route callback on `sendTrxPayment` and `sendTrc20Transfer` reports the route. If broadcast status is uncertain, reconcile the original transaction ID before initiating another payment. The mobile snapshot includes the persistent TRC-20 outbox in AsyncStorage. The standalone example has no persistent outbox. See [recovery data and retention](PUBLISHED_SCOPE.md#tron-transfer-recovery).
 
 ## Supply-chain verification
 

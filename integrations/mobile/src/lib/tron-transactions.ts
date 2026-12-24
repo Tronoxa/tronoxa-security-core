@@ -291,6 +291,26 @@ export async function sendRegularTrx(to: string, amount: string, signer: WalletS
   return withTransferOutbox(key, () => makeTrxPayment(to, amount, signer, undefined, permissionId, undefined, key));
 }
 
+/** Read/build only. No order, signature, outbox write or broadcast. */
+export async function previewTrxPayment(to: string, amountTrx: string, owner: string, permissionId: number) {
+  const sun = Math.round(Number(amountTrx) * 1_000_000);
+  if (!TronWeb.isAddress(to) || !owner || !Number.isSafeInteger(sun) || sun <= 0) throw new Error('invalid_payment');
+  const { client, value } = await buildTronWithFallback(tronWeb, FULL_NODE, (builder) => (builder as any).transactionBuilder.sendTrx(
+    to, sun, owner, permissionId > 0 ? { permissionId } : {},
+  ));
+  const tx = value as Record<string, any>;
+  const contract = tx.raw_data?.contract?.[0];
+  const fields = contract?.parameter?.value;
+  if (contract?.type !== 'TransferContract' || tx.raw_data?.contract?.length !== 1
+    || fields?.to_address?.toLowerCase() !== TronWeb.address.toHex(to).toLowerCase()
+    || fields?.owner_address?.toLowerCase() !== TronWeb.address.toHex(owner).toLowerCase()
+    || fields?.amount !== sun || Number(contract.Permission_id ?? contract.permission_id ?? 0) !== permissionId
+    || !Number.isSafeInteger(tx.raw_data.expiration) || !tx.raw_data_hex) throw new Error('payment_preview_mismatch');
+  return Object.freeze({ to, amountTrx, owner, permissionId, client, unsigned: tx, expires: Number(tx.raw_data.expiration) });
+}
+
+export type TrxPaymentPreview = Awaited<ReturnType<typeof previewTrxPayment>>;
+
 export async function sendTrxPayment(
   to: string,
   amountTrx: string,
@@ -298,8 +318,10 @@ export async function sendTrxPayment(
   onSigned?: SignedTransactionCallback,
   permissionId = 0,
   onRpcRoute?: (route: TronRpcRoute) => void,
+  preview?: TrxPaymentPreview,
+  onAccepted?: (hash:string, api:'TronGrid'|'PublicNode')=>void,
 ): Promise<string> {
-  return makeTrxPayment(to, amountTrx, signer, onSigned, permissionId, onRpcRoute);
+  return makeTrxPayment(to, amountTrx, signer, onSigned, permissionId, onRpcRoute, undefined, preview, onAccepted);
 }
 
 async function makeTrxPayment(
@@ -310,12 +332,18 @@ async function makeTrxPayment(
   permissionId = 0,
   onRpcRoute?: (route: TronRpcRoute) => void,
   regularOutboxKey?: string,
+  preview?: TrxPaymentPreview,
+  onAccepted?: (hash:string, api:'TronGrid'|'PublicNode')=>void,
 ): Promise<string> {
   const sun = Math.round(Number(amountTrx) * 1_000_000);
   if (!TronWeb.isAddress(to) || !Number.isFinite(sun) || sun <= 0) throw new Error('invalid_payment');
   const owner = signer.address;
   if (!owner) throw new Error('invalid_payment_owner');
-  const { client, value: unsigned } = await buildTronWithFallback(tronWeb, FULL_NODE, (builder) => (builder as any).transactionBuilder.sendTrx(
+  if (preview && (preview.to !== to || preview.amountTrx !== amountTrx || preview.owner !== owner
+    || preview.permissionId !== permissionId || preview.expires <= Date.now() + 5_000)) {
+    throw new Error('payment_preview_mismatch');
+  }
+  const { client, value: unsigned } = preview ? { client: preview.client, value: preview.unsigned } : await buildTronWithFallback(tronWeb, FULL_NODE, (builder) => (builder as any).transactionBuilder.sendTrx(
     to,
     sun,
     owner,
@@ -330,21 +358,35 @@ async function makeTrxPayment(
   // If the node accepts the transaction but its response is lost, recovery can
   // reconcile this exact transaction instead of creating a second payment.
   if (permissionId === 0) await onSigned?.(txId, recoverableSignedTransaction(signed as any, txId));
+  if (preview && onSigned && preview.expires <= Date.now() + 3000) throw new Error('energy_not_submitted');
   if (permissionId > 0) await assertSufficientMultisigTrxBalance(signed as any, client);
   if (regularOutboxKey) {
     await AsyncStorage.setItem(regularOutboxKey, JSON.stringify(signed));
     return broadcastStoredTransfer(signed, regularOutboxKey, client, onRpcRoute);
   }
-  const result = await broadcastSignedWithFallback(client, signed, txId, onRpcRoute);
+  const result = await broadcastSignedWithFallback(client, signed, txId, onRpcRoute, onAccepted);
   if (!result?.result) throw new Error('trx_broadcast_failed');
   const returnedTxId = String(('txid' in result ? result.txid : undefined) ?? txId).toLowerCase();
   if (returnedTxId !== txId) throw new Error('trx_broadcast_txid_mismatch');
   return txId;
 }
 
-async function broadcastSignedWithFallback(client: TronWeb, signed: Record<string, any>, txId: string, onRpcRoute?: (route: TronRpcRoute) => void) {
+async function broadcastSignedWithFallback(client: TronWeb, signed: Record<string, any>, txId: string, onRpcRoute?: (route: TronRpcRoute) => void,
+  onAccepted?: (hash:string, api:'TronGrid'|'PublicNode')=>void) {
+  function observed(node:TronWeb, response:unknown) {
+    if (!onAccepted) return;
+    try {
+      const ack=response as {result?:boolean;txid?:string};
+      if (ack?.result!==true || (ack.txid!==undefined && ack.txid.toLowerCase()!==txId)) return;
+      const url=String(node===tronWeb ? FULL_NODE : node.fullNode?.host).replace(/\/+$/,'');
+      if (url==='https://api.trongrid.io') onAccepted(txId,'TronGrid');
+      if (url==='https://tron-rpc.publicnode.com') onAccepted(txId,'PublicNode');
+    } catch { /* Reporting must never turn acceptance into a failed broadcast. */ }
+  }
   try {
-    return await client.trx.sendRawTransaction(signed as any);
+    const response=await client.trx.sendRawTransaction(signed as any);
+    observed(client,response);
+    return response;
   } catch (error) {
     const failure = error as { response?: { status?: number }; message?: string } | null;
     const limited = failure?.response?.status === 429 || failure?.message === 'Request failed with status code 429';
@@ -364,6 +406,7 @@ async function broadcastSignedWithFallback(client: TronWeb, signed: Record<strin
       }
       try {
         const response = await relay.trx.sendRawTransaction(signed as any);
+        observed(relay,response);
         if (response?.result || !(await isVisible())) return response;
       } catch (relayError) {
         if (!(await isVisible())) throw relayError;
@@ -377,6 +420,61 @@ export async function sendUsdtTransfer(to: string, amountUsdt: string, signer: W
   return sendTrc20Transfer(to, amountUsdt, signer, USDT_CONTRACT, 6, 'USDT');
 }
 
+// Owned by a single foreground review. Never store approvals, native handles
+// or signed transactions. Switching methods may join one in-flight lookup.
+export type ReviewPreviews = Map<string,{ until:number; result:Promise<unknown> }>;
+export function unsignedPreview<T>(cache:ReviewPreviews|undefined, key:string,
+    prepare:()=>Promise<T>, expiration:(value:T)=>number):Promise<T> {
+  if (!cache) return prepare();
+  const now=Date.now();
+  const found=cache.get(key);
+  if (found && found.until>now && found.until<=now+60_000) return found.result as Promise<T>;
+  const entry={until:now+60_000,result:prepare()};
+  cache.set(key,entry);
+  entry.result.then(value=>{
+    const end=expiration(value);
+    entry.until=Number.isFinite(end) ? Math.min(entry.until,end-10_000) : 0;
+  }).catch(()=>{ if(cache.get(key)===entry) cache.delete(key); });
+  return entry.result;
+}
+
+export async function previewUsdtTransfer(owner: string, to: string, amountText: string, continuation = false,
+    previews?:ReviewPreviews) {
+  const amount = parseTokenUnits(amountText, 6);
+  if (!TronWeb.isAddress(to) || !TronWeb.isAddress(owner) || BigInt(amount) <= 0n) throw new Error('invalid_payment');
+  const { client, value } = await unsignedPreview(previews,JSON.stringify(['transfer',owner,to,amount]),
+    () => buildTronWithFallback(tronWeb, FULL_NODE, builder =>
+    builder.transactionBuilder.triggerSmartContract(USDT_CONTRACT, 'transfer(address,uint256)', { feeLimit: 50_000_000 },
+      [{ type: 'address', value: to }, { type: 'uint256', value: amount }], owner)),
+    reply => Number(reply.value?.transaction?.raw_data?.expiration));
+  // Direct and delegated approvals have different lifetimes. Mutate neither
+  // the shared unsigned template nor another method's transaction.
+  const built:typeof value=JSON.parse(JSON.stringify(value));
+  if (!built?.result?.result || !built.transaction) throw new Error('usdt_build_failed');
+  if (continuation) {
+    // Set the deadline locally on the unsigned preview before native review.
+    const raw = built.transaction.raw_data;
+    const until = Math.min(raw.timestamp, Date.now() - 3000) + 300_000;
+    const extra = Math.floor((until - raw.expiration) / 1000);
+    if (!Number.isSafeInteger(extra)) throw new Error('invalid_energy_expiry');
+    const builder = client.transactionBuilder as typeof client.transactionBuilder & {
+      extendExpiration(tx: typeof built.transaction, seconds: number, options: { txLocal: true }): Promise<typeof built.transaction>;
+    };
+    if (extra !== 0) built.transaction = await builder.extendExpiration(
+      built.transaction, extra, { txLocal: true });
+  }
+  const tx = built.transaction as any;
+  const fields = tx.raw_data?.contract?.[0]?.parameter?.value;
+  const calldata = 'a9059cbb' + TronWeb.address.toHex(to).slice(2).padStart(64, '0') + BigInt(amount).toString(16).padStart(64, '0');
+  if (!tx.raw_data_hex || !Number.isSafeInteger(tx.raw_data?.expiration)
+    || fields?.owner_address?.toLowerCase() !== TronWeb.address.toHex(owner).toLowerCase()
+    || fields?.contract_address?.toLowerCase() !== TronWeb.address.toHex(USDT_CONTRACT).toLowerCase()
+    || fields?.data?.toLowerCase() !== calldata.toLowerCase()) throw new Error('payment_preview_mismatch');
+  return Object.freeze({ client, built, owner, amount, to, payload: String(tx.raw_data_hex), expires: Number(tx.raw_data.expiration) });
+}
+
+export type UsdtTransferPreview = Awaited<ReturnType<typeof previewUsdtTransfer>>;
+
 export async function sendTrc20Transfer(
   to: string,
   amountText: string,
@@ -386,6 +484,7 @@ export async function sendTrc20Transfer(
   symbol = 'TRC20',
   permissionId = 0,
   onRpcRoute?: (route: TronRpcRoute) => void,
+  preview?: UsdtTransferPreview,
 ): Promise<string> {
   if (!TronWeb.isAddress(contractAddress)) throw new Error(`missing_${symbol.toLowerCase()}_contract`);
   if (!TronWeb.isAddress(to)) throw new Error(`invalid_${symbol.toLowerCase()}_recipient`);
@@ -397,7 +496,11 @@ export async function sendTrc20Transfer(
   if (!owner) throw new Error('invalid_payment_owner');
   const outboxKey = `tronoxa.trc20.outbox.v1:${owner}:${contractAddress}:${to}:${amount}:${permissionId}`;
   return withTransferOutbox(outboxKey, async () => {
-    const { client, value: built } = await buildTronWithFallback(tronWeb, FULL_NODE, (builder) => builder.transactionBuilder.triggerSmartContract(
+    if (preview && (preview.owner !== owner || preview.to !== to || preview.amount !== amount
+      || permissionId !== 0 || contractAddress !== USDT_CONTRACT || decimals !== 6 || preview.expires <= Date.now() + 3_000)) {
+      throw Object.assign(new Error('E_AUTH_CANCELLED'), { code: 'E_AUTH_CANCELLED' });
+    }
+    const { client, value: built } = preview ? { client: preview.client, value: preview.built } : await buildTronWithFallback(tronWeb, FULL_NODE, (builder) => builder.transactionBuilder.triggerSmartContract(
       contractAddress,
       'transfer(address,uint256)',
       { feeLimit: 50_000_000, ...(permissionId > 0 ? { permissionId } : {}) },

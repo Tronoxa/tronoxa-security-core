@@ -28,8 +28,9 @@ export async function signNativeTron(transaction: Record<string, any>, signer: W
       !/^[0-9a-f]{130}$/i.test(sig) || utils.crypto.ecRecover(snapshot.txID, sig).toLowerCase() === signerHex)) {
     throw new Error('invalid_or_duplicate_signature');
   }
+  const reviewId = signer.planId ?? signer.directId;
   const signature = await walletRuntime().reviewAndSign(signer.walletId, 'tronTransaction',
-    (process.env.EXPO_PUBLIC_TRON_NETWORK || 'mainnet').toLowerCase(), snapshot.raw_data_hex, signer.reason);
+    (process.env.EXPO_PUBLIC_TRON_NETWORK || 'mainnet').toLowerCase(), snapshot.raw_data_hex, signer.reason, ...(reviewId ? [reviewId] as const : []));
   if (!/^[0-9a-f]{130}$/i.test(signature) || utils.crypto.ecRecover(snapshot.txID, signature).toLowerCase() !== signerHex) {
     throw new Error('native_signature_mismatch');
   }

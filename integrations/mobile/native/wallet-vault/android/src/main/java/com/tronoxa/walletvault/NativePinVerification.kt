@@ -19,7 +19,7 @@ internal object NativePinVerification {
     private const val attempts = "tronoxa.security.pin-attempts.v1"
     private const val bio = "tronoxa.security.biometrics.v1"
     data class Lock(val failed: Int, val until: Long)
-    data class Policy(val digits: Int, val biometric: Boolean, val lock: Lock)
+    data class Policy(val digits: Int, val biometric: Boolean, val lock: Lock, val binding: String = "")
     data class Result(val ok: Boolean, val lock: Lock)
 
     private fun read(context: Context, id: String): String? {
@@ -34,7 +34,15 @@ internal object NativePinVerification {
     }
     fun policy(context: Context): Policy {
         val record = JSONObject(read(context, pin) ?: throw ImportFailure(7))
-        return Policy(if (record.optInt("pinLength") == 6) 6 else 4, read(context, bio) == "true", readLock(context))
+        val enabled = read(context, bio) == "true"
+        val binding = if (enabled) runCatching {
+            val generation = read(context, "tronoxa.security.bio-generation.v2") ?: "legacy"
+            val label = record.getString("salt") + ":" + generation
+            MessageDigest.getInstance("SHA-256").digest(label.toByteArray()).joinToString("") {
+                (it.toInt() and 255).toString(16).padStart(2, '0')
+            }
+        }.getOrDefault("") else ""
+        return Policy(if (record.optInt("pinLength") == 6) 6 else 4, enabled, readLock(context), binding)
     }
 
     internal fun delayFor(failed: Int): Long = when {

@@ -7,6 +7,7 @@ mod catalog_tests;
 mod crash_tests;
 mod ffi;
 mod import_feedback;
+mod review_presentation;
 mod snapshot;
 mod transaction_review;
 mod vault;
